@@ -4,7 +4,6 @@ let socket = null;
 let reconectarTimer = null;
 let renderAgendado = false;
 
-// Relógio Digital e Atualização de tempos relativos a cada 1s
 setInterval(() => {
   const agora = new Date();
   const relogioEl = document.getElementById('relogio-digital');
@@ -84,7 +83,7 @@ function conectarWebSocket() {
 
         if (mensagem.analise) {
           atualizarPainelSinal(mensagem.analise);
-          if (Array.isArray(mensagem.analise.historicoComFeedback) && mensagem.analise.historicoComFeedback.length === historyData.length) {
+          if (Array.isArray(mensagem.analise.historicoComFeedback) && mensagem.analise.historicoComFeedback.length) {
             historyData = mensagem.analise.historicoComFeedback;
           }
         }
@@ -93,9 +92,11 @@ function conectarWebSocket() {
         return;
       }
 
-      // Caso chegue apenas análise em outro formato de mensagem
       if (mensagem.analise) {
         atualizarPainelSinal(mensagem.analise);
+        if (Array.isArray(mensagem.analise.historicoComFeedback) && mensagem.analise.historicoComFeedback.length) {
+          historyData = mensagem.analise.historicoComFeedback;
+        }
         agendarRenderizacao();
       }
     } catch (e) {
@@ -106,9 +107,6 @@ function conectarWebSocket() {
 
 conectarWebSocket();
 
-/**
- * Atualiza os elementos visuais do Card de Sinal em Tempo Real (Incluindo Win Rate)
- */
 function atualizarPainelSinal(analise) {
   setVal('sinal-status', analise.sinal || '⚪ AGUARDANDO...');
   setVal('sinal-motivo', analise.motivo || 'Processando...');
@@ -233,17 +231,21 @@ function renderizarVelasComCasas() {
   grid.innerHTML = paraExibir.map((item) => {
     const cor = getCorClass(item.mult);
 
-    let estiloFeedback = '';
+    let estiloCard = '';
+    let estiloMult = '';
+
     if (item.statusFeedback === 'acerto') {
-      estiloFeedback = 'border: 2px solid #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.4);';
+      estiloCard = 'border: 2px solid #22c55e; box-shadow: 0 0 10px rgba(34, 197, 94, 0.45);';
+      estiloMult = 'color: #4ade80; text-shadow: 0 0 6px rgba(34, 197, 94, 0.8); border-bottom: 2px solid #22c55e; display: inline-block; padding-bottom: 1px;';
     } else if (item.statusFeedback === 'erro') {
-      estiloFeedback = 'border: 2px solid #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, 0.4);';
+      estiloCard = 'border: 2px solid #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.45);';
+      estiloMult = 'color: #f87171; text-shadow: 0 0 6px rgba(239, 68, 68, 0.8); border-bottom: 2px solid #ef4444; display: inline-block; padding-bottom: 1px;';
     }
 
     return `
-      <div class="vela-item ${cor}" style="${estiloFeedback}">
+      <div class="vela-item ${cor}" style="${estiloCard}">
         <div class="badge-casa">${item.badgeText}</div>
-        <div class="mult">${item.mult.toFixed(2)}x</div>
+        <div class="mult" style="${estiloMult}">${item.mult.toFixed(2)}x</div>
         <div class="time">${item.time || ''}</div>
       </div>
     `;

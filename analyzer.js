@@ -1,7 +1,7 @@
 /**
  * Motor Avançado de Análise Tática e Preditiva - Mentalidade de Trader (Aviator/Spribe)
  * Versão Auto-Adaptativa Contínua: Memória Persistente, Histórico Completo (60+ velas),
- * Janela Tática de 18 Velas, Médias de Roxas/Azuis, Proteção < 1.50x e Evolução por Volume.
+ * Janela Tática de 18 Velas, Médias de Roxas/Azuis, Proteção < 1.50x e Feedback Visual.
  */
 
 const fs = require('fs');
@@ -54,7 +54,11 @@ function carregarEstado() {
   return JSON.parse(JSON.stringify(ESTADO_PADRAO));
 }
 
-function salvarEstado(estado) {
+let ultimoSalvoMs = 0;
+function salvarEstado(estado, forcar = false) {
+  const agora = Date.now();
+  if (!forcar && agora - ultimoSalvoMs < 5000) return;
+  ultimoSalvoMs = agora;
   try {
     fs.writeFileSync(CAMINHO_ESTADO, JSON.stringify(estado, null, 2), 'utf8');
   } catch (_) {}
@@ -72,11 +76,23 @@ let esperasConsecutivas = estadoAprendizado.esperasConsecutivas;
 let assinaturasErros = estadoAprendizado.assinaturasErros;
 let parametrosAdaptativos = estadoAprendizado.parametrosAdaptativos;
 
+// Mapa de feedback por chave da rodada avaliada: { [chaveRodada]: 'acerto' | 'erro' }
+let mapaFeedbackVelas = {};
+let ultimaChaveAnalisada = null;
+let entradaPendenteAvaliacao = null;
+
 // ====================== HELPERS DE CLASSIFICAÇÃO & ESTATÍSTICA ======================
+
+function chaveDaVela(item) {
+  if (!item) return '';
+  if (item.id) return String(item.id);
+  return `${Number(item.mult).toFixed(2)}|${item.time || ''}|${item.timestamp || ''}`;
+}
 
 function normalizarHistorico(historyData) {
   if (!Array.isArray(historyData)) return [];
   return historyData
+    .slice(0, 500)
     .map((item) => {
       if (typeof item === 'number') {
         return Number.isFinite(item) && item > 0 ? { mult: item } : null;
@@ -108,8 +124,7 @@ function classificarDetalhado(mult) {
 }
 
 function vetorizarSequencia(historyData, tamanho = 8) {
-  const fatia = historyData.slice(0, tamanho);
-  return fatia.map(v => classificarVela(v.mult));
+  return historyData.slice(0, tamanho).map(v => classificarVela(v.mult));
 }
 
 function calcularSimilaridade(vetorA, vetorB) {
@@ -159,14 +174,33 @@ function calcularTaxaAcertoGlobal() {
   return `${((totalAcertos / total) * 100).toFixed(1)}%`;
 }
 
+function anexarFeedbackAoHistorico(historyData) {
+  return historyData.map((item) => {
+    const chave = chaveDaVela(item);
+    const statusFeedback = mapaFeedbackVelas[chave] || item.statusFeedback || null;
+    return statusFeedback ? { ...item, statusFeedback } : item;
+  });
+}
+
+function podarMapaFeedback(historyData) {
+  const chavesValidas = new Set(historyData.map(chaveDaVela));
+  const novoMapa = {};
+  Object.keys(mapaFeedbackVelas).forEach((k) => {
+    if (chavesValidas.has(k)) novoMapa[k] = mapaFeedbackVelas[k];
+  });
+  mapaFeedbackVelas = novoMapa;
+}
+
 function formatarRetornoServidor(payload, historyData, teoriaUsada) {
+  podarMapaFeedback(historyData);
   return {
     ...payload,
     confianca: `${clamp(Math.round(Number(payload.confianca) || 0), 0, 99)}%`,
     taxaAcerto: calcularTaxaAcertoGlobal(),
     teoriaUsada,
     totalRodadas: historyData.length,
-    reflexoesRecentes: historicoReflexoes.slice(-3)
+    reflexoesRecentes: historicoReflexoes.slice(-3),
+    historicoComFeedback: anexarFeedbackAoHistorico(historyData)
   };
 }
 
@@ -244,8 +278,9 @@ function analisarHistoricoCompleto(historyData, janela18) {
 
   if (totalVelas >= tamPadrao + 12) {
     const atual = historyData.slice(0, tamPadrao).map(v => String(classificarDetalhado(v.mult) || 'roxa'));
+    const limiteVarredura = Math.min(totalVelas - 1, 320);
 
-    for (let i = tamPadrao; i < totalVelas - 1; i++) {
+    for (let i = tamPadrao; i < limiteVarredura; i++) {
       const candidato = historyData.slice(i, i + tamPadrao).map(v => String(classificarDetalhado(v.mult) || 'roxa'));
       let pontos = 0;
 
@@ -718,12 +753,22 @@ function analisarHistorico(rawHistory) {
   }
 
   const ultimaVela = historyData[0];
+  const chaveAtual = chaveDaVela(ultimaVela);
+  const novaVelaChegou = chaveAtual !== ultimaChaveAnalisada;
+
   const deuBomUltimaRodada = ultimaVela.mult >= 2.0;
   const caiuAbaixo150 = ultimaVela.mult < 1.5;
 
   let reflexaoAtual = 'Analisando fluxo natural, janela de 18 velas e histórico completo...';
 
-  if (ultimosSinaisEmitidos.length > 0) {
+  if (novaVelaChegou && entradaPendenteAvaliacao) {
+    const resultadoFeedback = deuBomUltimaRodada ? 'acerto' : 'erro';
+    mapaFeedbackVelas[chaveAtual] = resultadoFeedback;
+    entradaPendenteAvaliacao = null;
+  }
+
+  if (novaVelaChegou && ultimosSinaisEmitidos.length > 0) {
+    ultimaChaveAnalisada = chaveAtual;
     const ultimoSinal = ultimosSinaisEmitidos[ultimosSinaisEmitidos.length - 1];
 
     if (ultimoSinal.tipoAcao === 'ENTRADA') {
@@ -744,7 +789,7 @@ function analisarHistorico(rawHistory) {
           0.75,
           1.35
         );
-        reflexaoAtual = `Autocrítica Positiva: Entrada validada (${ultimaVela.mult.toFixed(2)}x) [${acertosConsecutivos} acerto(s) seguido(s)]. Reforçando "${ultimoSinal.teoriaUsada}".`;
+        reflexaoAtual = `Autocrítica Positiva: Entrada validada (${ultimaVela.mult.toFixed(2)}x) [${acertosConsecutivos} acerto(s) seguido(s)].`;
       } else {
         errosConsecutivos++;
         acertosConsecutivos = 0;
@@ -767,23 +812,21 @@ function analisarHistorico(rawHistory) {
           assinaturasErros.push(ultimoContextoEntrada);
           if (assinaturasErros.length > 50) assinaturasErros.shift();
         }
-        reflexaoAtual = `Autocrítica de Erro: Entrada falhou (${ultimaVela.mult.toFixed(2)}x) [${errosConsecutivos} erro(s) seguido(s)]. Ajustando pesos e cautela para < 1.50x.`;
+        reflexaoAtual = `Autocrítica de Erro: Entrada falhou (${ultimaVela.mult.toFixed(2)}x) [${errosConsecutivos} erro(s) seguido(s)].`;
       }
     } else {
       esperasConsecutivas++;
-      if (deuBomUltimaRodada) {
-        if (esperasConsecutivas >= 6) {
-          indiceCeticismo = Math.max(0.86, indiceCeticismo - 0.045);
-          parametrosAdaptativos.sensibilidadeQuebra150 = clamp(
-            parametrosAdaptativos.sensibilidadeQuebra150 * 0.97,
-            0.75,
-            1.35
-          );
-        }
-        reflexaoAtual = `Reflexão Tática: Fiquei em espera e saiu ${ultimaVela.mult.toFixed(2)}x (esperas seguidas: ${esperasConsecutivas}).`;
-      } else {
-        reflexaoAtual = `Reflexão Tática: Boa leitura defensiva! Evitei pressão ou quebra (${ultimaVela.mult.toFixed(2)}x).`;
+      if (deuBomUltimaRodada && esperasConsecutivas >= 6) {
+        indiceCeticismo = Math.max(0.86, indiceCeticismo - 0.045);
+        parametrosAdaptativos.sensibilidadeQuebra150 = clamp(
+          parametrosAdaptativos.sensibilidadeQuebra150 * 0.97,
+          0.75,
+          1.35
+        );
       }
+      reflexaoAtual = deuBomUltimaRodada
+        ? `Reflexão Tática: Espera seguida de ${ultimaVela.mult.toFixed(2)}x.`
+        : `Reflexão Tática: Defesa mantida em ${ultimaVela.mult.toFixed(2)}x.`;
     }
 
     historicoReflexoes.push({ rodada: historyData.length, texto: reflexaoAtual });
@@ -826,7 +869,7 @@ function analisarHistorico(rawHistory) {
   let acaoDecidida = 'ENTRADA';
   let teoriaUtilizada = teoriaEscolhida.nome;
   let sinalTexto = `Oportunidade tática em roxa (18v roxa média: ${janela18.mediaRoxa18.toFixed(2)}x | azul média: ${janela18.mediaAzul18.toFixed(2)}x).`;
-  let motivoTexto = `Janela de 18v em tendência ${janela18.tendencia18} (azuis: ${(janela18.densAzuis18 * 100).toFixed(0)}%; <1.50x: ${janela18.quebrasAbaixo150_18}/${janela18.tamanho}). Base histórica: ${memoriaLonga.totalVelas} velas.`;
+  let motivoTexto = `Janela de 18v em tendência ${janela18.tendencia18} (azuis: ${(janela18.densAzuis18 * 100).toFixed(0)}%; <1.50x: ${janela18.quebrasAbaixo150_18}/${janela18.tamanho}). Base: ${memoriaLonga.totalVelas} velas.`;
   let alvoTexto = estrategiaRosa.alvoRoxa;
   let confiancaNumerica = 72;
   let nivelCeticismoStr = 'moderado';
@@ -862,7 +905,7 @@ function analisarHistorico(rawHistory) {
     acaoDecidida = 'ESPERA';
     teoriaUtilizada = 'nenhuma';
     sinalTexto = 'Contexto já falhou repetidamente — evitando repetição de erro.';
-    motivoTexto = `Assinatura de contexto (${assinaturaAtual}) já falhou ${memoriaErro.ocorrencias}x. Aguardando mudança de fluxo.`;
+    motivoTexto = `Assinatura de contexto (${assinaturaAtual}) já falhou ${memoriaErro.ocorrencias}x.`;
     alvoTexto = 'N/A';
     confiancaNumerica = 36;
     nivelCeticismoStr = 'alto';
@@ -923,17 +966,25 @@ function analisarHistorico(rawHistory) {
     }
   }
 
-  if (acaoDecidida === 'ENTRADA') {
-    ultimoContextoEntrada = assinaturaAtual;
-  }
+  if (novaVelaChegou) {
+    if (acaoDecidida === 'ENTRADA') {
+      ultimoContextoEntrada = assinaturaAtual;
+      entradaPendenteAvaliacao = {
+        teoriaUsada: teoriaUtilizada,
+        alvo: alvoTexto
+      };
+    } else {
+      entradaPendenteAvaliacao = null;
+    }
 
-  ultimosSinaisEmitidos.push({
-    tipoAcao: acaoDecidida,
-    teoriaUsada: teoriaUtilizada,
-    timestamp: Date.now()
-  });
-  if (ultimosSinaisEmitidos.length > 50) {
-    ultimosSinaisEmitidos.shift();
+    ultimosSinaisEmitidos.push({
+      tipoAcao: acaoDecidida,
+      teoriaUsada: teoriaUtilizada,
+      timestamp: Date.now()
+    });
+    if (ultimosSinaisEmitidos.length > 50) {
+      ultimosSinaisEmitidos.shift();
+    }
   }
 
   return formatarRetornoServidor(
