@@ -9,11 +9,17 @@ const path = require('path');
 const URL_HISTORICO = 'https://mapadasvelas.com/history?game=1';
 const RENDER_WS_URL = 'wss://meu-dashboard-0lly.onrender.com';
 
-const INTERVALO_POLLING_MS = 450;
+const CREDENCIAIS = {
+  email: process.env.MAPA_EMAIL || 'breno.g.silva@gmail.com',
+  senha: process.env.MAPA_SENHA || 'breno2003'
+};
+
+const INTERVALO_POLLING_MS = 500;
 const LIMIAR_ESTABILIDADE = 2;
 const JANELA_ANTI_DUPLICATA_MS = 10000;
-const INTERVALO_RELOAD_MS = 45 * 60 * 1000;
-const TEMPO_MAX_SEM_VELA_MS = 55000; // Se o site travar sem novas velas por 55s, recarrega a aba
+const INTERVALO_RELOAD_MS = 60 * 60 * 1000; // Recicla a cada 60 min para estabilidade de memória
+const TEMPO_MAX_SEM_VELA_MS = 90000; // Só recarrega se ficar 90s sem novas velas
+const COOLDOWN_LOGIN_MS = 20000;
 
 let ws;
 let pingInterval;
@@ -31,6 +37,7 @@ let ultimaVelaEnviada = null;
 let ultimoTimestampEnvio = 0;
 let tempoUltimaAtividadeHumana = Date.now();
 let tempoUltimaVelaDetectada = Date.now();
+let ultimoTentativaLoginMs = 0;
 let lendoCiclo = false;
 
 function formatarHorarioAtual() {
@@ -41,7 +48,7 @@ function registrarChaveEnviada(chave) {
   if (chavesEnviadasSet.has(chave)) return;
   chavesEnviadasSet.add(chave);
   chavesEnviadasOrdem.push(chave);
-  if (chavesEnviadasOrdem.length > 250) {
+  if (chavesEnviadasOrdem.length > 300) {
     const antiga = chavesEnviadasOrdem.shift();
     chavesEnviadasSet.delete(antiga);
   }
@@ -148,7 +155,7 @@ async function configurarPagina(page) {
   await page.setUserAgent(
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
   );
-  page.setDefaultTimeout(20000);
+  page.setDefaultTimeout(25000);
 
   await page.setRequestInterception(true);
   page.on('request', (req) => {
@@ -159,6 +166,119 @@ async function configurarPagina(page) {
       req.continue().catch(() => {});
     }
   });
+}
+
+async function ajustarFiltroLeve100Velas(page) {
+  try {
+    await page.evaluate(() => {
+      const botoes = Array.from(document.querySelectorAll('button, div, span, a'));
+      const btn100 = botoes.find((el) => {
+        const txt = (el.innerText || '').trim();
+        const rect = el.getBoundingClientRect();
+        return txt === '100' && rect.width > 20 && rect.width < 120 && rect.height > 18 && rect.height < 70;
+      });
+      if (btn100) {
+        btn100.click();
+      }
+    });
+  } catch (_) {}
+}
+
+async function tentarAutoLoginSeNecessario(page) {
+  const agora = Date.now();
+  if (agora - ultimoTentativaLoginMs < COOLDOWN_LOGIN_MS) {
+    return false;
+  }
+
+  try {
+    const estadoAuth = await page.evaluate(() => {
+      const urlAtual = window.location.href.toLowerCase();
+      const inputSenha = document.querySelector('input[type="password"]');
+      const inputEmail =
+        document.querySelector('input[type="email"]') ||
+        document.querySelector('input[name*="email" i]') ||
+        document.querySelector('input[name*="user" i]') ||
+        document.querySelector('input[name*="login" i]') ||
+        document.querySelector('input[type="text"]');
+
+      const textoPagina = (document.body?.innerText || '').toLowerCase();
+      const precisaLogin =
+        Boolean(inputSenha) ||
+        urlAtual.includes('login') ||
+        urlAtual.includes('entrar') ||
+        urlAtual.includes('auth') ||
+        (textoPagina.includes('entrar') && textoPagina.includes('senha') && !textoPagina.includes('ao vivo'));
+
+      return {
+        precisaLogin,
+        temSenha: Boolean(inputSenha),
+        temEmail: Boolean(inputEmail)
+      };
+    });
+
+    if (!estadoAuth.precisaLogin) {
+      return false;
+    }
+
+    ultimoTentativaLoginMs = agora;
+    console.log('[Bot] Sessão desconectada ou tela de login detectada. Executando auto-login...');
+
+    if (!estadoAuth.temSenha) {
+      // Se houver botão/link de login na página antes do formulário, tenta clicar nele
+      await page.evaluate(() => {
+        const alvos = Array.from(document.querySelectorAll('a, button'));
+        const gatilho = alvos.find((el) => {
+          const t = (el.innerText || '').trim().toLowerCase();
+          return t === 'entrar' || t === 'login' || t === 'fazer login' || t.includes('entrar');
+        });
+        if (gatilho) gatilho.click();
+      });
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+
+    const emailSelector = 'input[type="email"], input[name*="email" i], input[name*="user" i], input[name*="login" i]';
+    const senhaSelector = 'input[type="password"]';
+
+    const campoEmail = await page.$(emailSelector);
+    const campoSenha = await page.$(senhaSelector);
+
+    if (campoEmail) {
+      await campoEmail.click({ clickCount: 3 }).catch(() => {});
+      await page.keyboard.press('Backspace').catch(() => {});
+      await campoEmail.type(CREDENCIAIS.email, { delay: 35 }).catch(() => {});
+    }
+
+    if (campoSenha) {
+      await campoSenha.click({ clickCount: 3 }).catch(() => {});
+      await page.keyboard.press('Backspace').catch(() => {});
+      await campoSenha.type(CREDENCIAIS.senha, { delay: 35 }).catch(() => {});
+      await page.keyboard.press('Enter').catch(() => {});
+    }
+
+    await page.evaluate(() => {
+      const botoesSubmit = Array.from(document.querySelectorAll('button[type="submit"], button, input[type="submit"]'));
+      const btnEntrar = botoesSubmit.find((el) => {
+        const txt = ((el.innerText || el.value || '') + '').trim().toLowerCase();
+        return txt.includes('entrar') || txt.includes('login') || txt.includes('acessar');
+      });
+      if (btnEntrar) btnEntrar.click();
+    });
+
+    await new Promise((r) => setTimeout(r, 3500));
+
+    if (!page.url().includes('/history')) {
+      await page.goto(URL_HISTORICO, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+
+    await ajustarFiltroLeve100Velas(page);
+    tempoUltimaVelaDetectada = Date.now();
+    console.log('[Bot] Auto-login concluído. Retomando leitura das velas...');
+    return true;
+  } catch (errLogin) {
+    console.warn('[Bot] Falha pontual no auto-login:', errLogin.message);
+    return false;
+  }
 }
 
 async function extrairVelasTopo(frames) {
@@ -212,7 +332,6 @@ async function extrairVelasTopo(frames) {
           return a.area - b.area;
         });
 
-        // Filtra duplicatas muito próximas de mesmo texto/posição e pega até os 6 primeiros cards do topo
         const unicos = [];
         for (let i = 0; i < encontrados.length; i++) {
           const cur = encontrados[i];
@@ -273,8 +392,12 @@ async function rodarMonitoramento() {
   console.log(`[Bot] Acessando ${URL_HISTORICO}...`);
   await page.goto(URL_HISTORICO, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
+  await new Promise((r) => setTimeout(r, 2500));
+  await tentarAutoLoginSeNecessario(page);
+  await ajustarFiltroLeve100Velas(page);
+
   console.log('[Bot] Aguardando carregamento inicial da grade de velas...');
-  await new Promise((r) => setTimeout(r, 3500));
+  await new Promise((r) => setTimeout(r, 2000));
 
   console.log('[Bot] Monitoramento ativo (modo análise manual — sem clique automático de aposta).');
   let ultimoReloadMs = Date.now();
@@ -291,21 +414,28 @@ async function rodarMonitoramento() {
           throw new Error('A página do navegador foi fechada.');
         }
 
+        const fezLogin = await tentarAutoLoginSeNecessario(page);
+        if (fezLogin) {
+          continue;
+        }
+
         const agora = Date.now();
         const tempoSemVela = agora - tempoUltimaVelaDetectada;
         const tempoDesdeReload = agora - ultimoReloadMs;
 
         if (tempoDesdeReload >= INTERVALO_RELOAD_MS || tempoSemVela >= TEMPO_MAX_SEM_VELA_MS) {
           const motivoReload = tempoSemVela >= TEMPO_MAX_SEM_VELA_MS
-            ? 'site sem novas velas por 55s (possível engasgo da página)'
-            : 'reciclagem periódica de 45min';
+            ? 'site sem novas velas por 90s (possível engasgo ou sessão expirada)'
+            : 'reciclagem periódica de 60min';
           console.log(`[Bot] Recarregando aba (${motivoReload})...`);
           await page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
           ultimoReloadMs = Date.now();
           tempoUltimaVelaDetectada = Date.now();
           chaveCandidata = null;
           contadorEstabilidade = 0;
-          await new Promise((r) => setTimeout(r, 2500));
+          await new Promise((r) => setTimeout(r, 2000));
+          await tentarAutoLoginSeNecessario(page);
+          await ajustarFiltroLeve100Velas(page);
           continue;
         }
 
@@ -348,7 +478,6 @@ async function rodarMonitoramento() {
           if (contadorEstabilidade >= LIMIAR_ESTABILIDADE) {
             baselineCapturado = true;
             tempoUltimaVelaDetectada = Date.now();
-            // Registra as velas já presentes na grade inicial como baseline para não reenviar histórico antigo
             for (const v of velasValidas) {
               registrarChaveEnviada(v.chave);
             }
@@ -359,7 +488,6 @@ async function rodarMonitoramento() {
           continue;
         }
 
-        // Verifica se a vela do topo já foi enviada
         if (chavesEnviadasSet.has(topoAtual.chave)) {
           chaveCandidata = null;
           contadorEstabilidade = 0;
@@ -377,7 +505,6 @@ async function rodarMonitoramento() {
           chaveCandidata = null;
           contadorEstabilidade = 0;
 
-          // Coleta velas ainda não enviadas no topo e envia da mais antiga para a mais nova
           const pendentesParaEnviar = [];
           for (const v of velasValidas) {
             if (!chavesEnviadasSet.has(v.chave)) {
