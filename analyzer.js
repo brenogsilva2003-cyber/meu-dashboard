@@ -1,7 +1,7 @@
 /**
  * Motor Avançado de Análise Tática e Preditiva - Mentalidade de Trader (Aviator/Spribe)
  * Versão Auto-Adaptativa Contínua: Memória Persistente, Histórico Completo (60+ velas),
- * Janela Tática de 18 Velas, Médias de Roxas/Azuis, Proteção < 1.50x e Feedback Visual.
+ * Janela Tática de 18 Velas, Pré-Confirmação Dinâmica, Proteção < 1.50x e Feedback Visual.
  */
 
 const fs = require('fs');
@@ -76,7 +76,6 @@ let esperasConsecutivas = estadoAprendizado.esperasConsecutivas;
 let assinaturasErros = estadoAprendizado.assinaturasErros;
 let parametrosAdaptativos = estadoAprendizado.parametrosAdaptativos;
 
-// Mapa de feedback por chave da rodada avaliada: { [chaveRodada]: 'acerto' | 'erro' }
 let mapaFeedbackVelas = {};
 let ultimaChaveAnalisada = null;
 let entradaPendenteAvaliacao = null;
@@ -201,6 +200,59 @@ function formatarRetornoServidor(payload, historyData, teoriaUsada) {
     totalRodadas: historyData.length,
     reflexoesRecentes: historicoReflexoes.slice(-3),
     historicoComFeedback: anexarFeedbackAoHistorico(historyData)
+  };
+}
+
+// ====================== PRÉ-CONFIRMAÇÃO ADAPTATIVA ======================
+
+function avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga) {
+  const v0 = historyData[0]?.mult ?? 0;
+  const v1 = historyData[1]?.mult ?? 0;
+  const v2 = historyData[2]?.mult ?? 0;
+
+  let pontosPre = 0;
+  const indicios = [];
+
+  // 1. Reação recente saudável ou limpeza isolada sem degradação em cadeia
+  if (v0 >= 2.0 && v0 < 12.0 && v1 >= 1.5) {
+    pontosPre += 5;
+    indicios.push('reação consistente >= 2.00x');
+  } else if (v0 < 1.5 && v1 >= 2.0 && v2 >= 2.0 && stats.azuisSeguidas <= 1) {
+    pontosPre += 3;
+    indicios.push('queda isolada após base roxa');
+  }
+
+  // 2. Janela de 18 com pressão controlada e roxas com boa média
+  if (janela18.mediaRoxa18 >= 2.90 && janela18.densAzuis18 <= 0.45) {
+    pontosPre += 5;
+    indicios.push('roxas de 18v com boa média e baixa pressão azul');
+  }
+
+  // 3. Alinhamento com padrões semelhantes recentes
+  if (padrao.amostras >= 3 && padrao.taxaPagou2x !== null && padrao.taxaPagou2x >= 0.62) {
+    pontosPre += 4;
+    indicios.push(`padrão similar com ${(padrao.taxaPagou2x * 100).toFixed(0)}% em 2x+`);
+  }
+
+  // 4. Consistência de longo prazo na base
+  if (memoriaLonga.correspondencias >= 2 && memoriaLonga.taxa2xHistorica !== null && memoriaLonga.taxa2xHistorica >= 0.62) {
+    pontosPre += 3;
+    indicios.push('memória longa favorável');
+  }
+
+  // Penalidade leve apenas se houver sinais mistos de perda de tração
+  if (stats.azuisSeguidas >= 3 || (v0 < 1.3 && v1 < 1.3)) {
+    pontosPre -= 6;
+    indicios.push('perda de tração curta');
+  }
+
+  const ajuste = clamp(pontosPre, -6, 12);
+  const preConfirmada = ajuste >= 7 && indicios.length >= 2;
+
+  return {
+    preConfirmada,
+    ajuste,
+    resumo: indicios.length ? indicios.join(' | ') : 'leitura neutra'
   };
 }
 
@@ -865,6 +917,7 @@ function analisarHistorico(rawHistory) {
   const teoriaEscolhida = escolherMelhorTeoria(stats, padrao, estrategiaRosa, janela18);
   const assinaturaAtual = gerarAssinaturaContexto(stats, tetos, estrategiaRosa.buscarRosa);
   const memoriaErro = avaliarMemoriaErros(assinaturaAtual);
+  const preConfirmacao = avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga);
 
   let acaoDecidida = 'ENTRADA';
   let teoriaUtilizada = teoriaEscolhida.nome;
@@ -920,6 +973,13 @@ function analisarHistorico(rawHistory) {
     if (stats.mesaSaudavel) scoreBase += 6;
     if (ultimaVela.mult >= 2.0 && ultimaVela.mult < 8.0) scoreBase += 5;
 
+    scoreBase += preConfirmacao.ajuste;
+    if (preConfirmacao.preConfirmada) {
+      motivoTexto += ` Pré-confirmado (${preConfirmacao.resumo}; ${preConfirmacao.ajuste > 0 ? '+' : ''}${preConfirmacao.ajuste} pts).`;
+    } else if (preConfirmacao.ajuste !== 0) {
+      motivoTexto += ` Pré-leitura (${preConfirmacao.resumo}; ${preConfirmacao.ajuste > 0 ? '+' : ''}${preConfirmacao.ajuste} pts).`;
+    }
+
     if (janela18.riscoQuebra150 > 0) {
       scoreBase -= janela18.riscoQuebra150;
       motivoTexto += ` Risco <1.50x na janela de 18v (-${janela18.riscoQuebra150} pts).`;
@@ -963,6 +1023,9 @@ function analisarHistorico(rawHistory) {
       sinalTexto = `Entrada moderada (${estrategiaRosa.buscarRosa ? 'ROSA' : 'ROXA'}) — gestão de risco ativa.`;
     } else {
       nivelCeticismoStr = 'baixo';
+      if (preConfirmacao.preConfirmada && !estrategiaRosa.buscarRosa) {
+        sinalTexto = `Entrada pré-confirmada em ROXA (${preConfirmacao.resumo}).`;
+      }
     }
   }
 
