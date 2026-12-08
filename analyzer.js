@@ -1,7 +1,7 @@
 /**
  * Motor Avançado de Análise Tática e Preditiva - Mentalidade de Trader (Aviator/Spribe)
- * Versão Auto-Adaptativa Contínua: Memória Persistente, Histórico Completo (60+ velas),
- * Janela Tática de 18 Velas, Pré-Confirmação Dinâmica, Proteção < 1.50x e Feedback Visual.
+ * Versão Auto-Adaptativa Situacional: Memória Persistente por Situação (X, Y, Z...),
+ * Aprendizado com Acertos, Erros e Esperas, Pré-Confirmação Dinâmica e Feedback Visual.
  */
 
 const fs = require('fs');
@@ -17,6 +17,8 @@ const ESTADO_PADRAO = {
     gatilhoRosaEstrutural: { acertos: 5, erros: 2, peso: 1.0 },
     surfeTetoDinamico: { acertos: 5, erros: 2, peso: 1.0 }
   },
+  // Memória por situação: { [assinatura]: { acertos, erros, esperasUteis, ultimaAtualizacao } }
+  memoriaSituacoes: {},
   indiceCeticismo: 1.0,
   errosConsecutivos: 0,
   acertosConsecutivos: 0,
@@ -38,6 +40,10 @@ function carregarEstado() {
           ...ESTADO_PADRAO.desempenhoTeorias,
           ...(parsed.desempenhoTeorias || {})
         },
+        memoriaSituacoes:
+          parsed.memoriaSituacoes && typeof parsed.memoriaSituacoes === 'object'
+            ? parsed.memoriaSituacoes
+            : {},
         indiceCeticismo: typeof parsed.indiceCeticismo === 'number' ? parsed.indiceCeticismo : 1.0,
         errosConsecutivos: typeof parsed.errosConsecutivos === 'number' ? parsed.errosConsecutivos : 0,
         acertosConsecutivos: typeof parsed.acertosConsecutivos === 'number' ? parsed.acertosConsecutivos : 0,
@@ -54,20 +60,37 @@ function carregarEstado() {
   return JSON.parse(JSON.stringify(ESTADO_PADRAO));
 }
 
+function podarMemoriaSituacoes(mapaSituacoes, limite = 120) {
+  const entradas = Object.entries(mapaSituacoes || {});
+  if (entradas.length <= limite) return mapaSituacoes || {};
+  entradas.sort((a, b) => (b[1]?.ultimaAtualizacao || 0) - (a[1]?.ultimaAtualizacao || 0));
+  const podado = {};
+  for (const [chave, dados] of entradas.slice(0, limite)) {
+    podado[chave] = dados;
+  }
+  return podado;
+}
+
 let ultimoSalvoMs = 0;
 function salvarEstado(estado, forcar = false) {
   const agora = Date.now();
   if (!forcar && agora - ultimoSalvoMs < 5000) return;
   ultimoSalvoMs = agora;
   try {
-    fs.writeFileSync(CAMINHO_ESTADO, JSON.stringify(estado, null, 2), 'utf8');
+    const payload = {
+      ...estado,
+      memoriaSituacoes: podarMemoriaSituacoes(estado.memoriaSituacoes, 120)
+    };
+    fs.writeFileSync(CAMINHO_ESTADO, JSON.stringify(payload, null, 2), 'utf8');
   } catch (_) {}
 }
 
 let estadoAprendizado = carregarEstado();
 let desempenhoTeorias = estadoAprendizado.desempenhoTeorias;
+let memoriaSituacoes = estadoAprendizado.memoriaSituacoes;
 let ultimosSinaisEmitidos = [];
 let ultimoContextoEntrada = null;
+let ultimaSituacaoAvaliada = null;
 let indiceCeticismo = estadoAprendizado.indiceCeticismo;
 let historicoReflexoes = [];
 let errosConsecutivos = estadoAprendizado.errosConsecutivos;
@@ -148,16 +171,76 @@ function gerarAssinaturaContexto(stats, tetos, buscarRosa) {
   const bAzuis18 = Math.round(stats.densAzuis18 * 10);
   const bRoxa18 = Math.round(clamp(stats.mediaRoxa18, 2, 8));
   const bTeto = Math.round(tetos.mediaRoxa25);
-  return `${buscarRosa ? 'ROSA' : 'ROXA'}|az18:${bAzuis18}|rx18:${bRoxa18}|teto:${bTeto}`;
+  const regime = stats.faseExaustao ? 'EXAUST' : stats.faseRespiro ? 'RESPIRO' : 'FLUXO';
+  return `${buscarRosa ? 'ROSA' : 'ROXA'}|${regime}|az18:${bAzuis18}|rx18:${bRoxa18}|teto:${bTeto}`;
 }
 
-function avaliarMemoriaErros(assinaturaAtual) {
-  if (!assinaturasErros.length) return { penalidade: 0, ocorrencias: 0 };
-  const ocorrencias = assinaturasErros.filter(item => item === assinaturaAtual).length;
-  if (ocorrencias === 0) return { penalidade: 0, ocorrencias: 0 };
+function registrarResultadoSituacao(assinatura, tipo, acertou) {
+  if (!assinatura) return;
+  if (!memoriaSituacoes[assinatura]) {
+    memoriaSituacoes[assinatura] = {
+      acertos: 0,
+      erros: 0,
+      esperasUteis: 0,
+      ultimaAtualizacao: Date.now()
+    };
+  }
+  const sit = memoriaSituacoes[assinatura];
+  sit.ultimaAtualizacao = Date.now();
+
+  if (tipo === 'ENTRADA') {
+    if (acertou) sit.acertos++;
+    else sit.erros++;
+  } else if (tipo === 'ESPERA' && acertou) {
+    sit.esperasUteis++;
+  }
+}
+
+function avaliarSituacaoAtual(assinaturaAtual) {
+  const sit = memoriaSituacoes[assinaturaAtual];
+  if (!sit) {
+    return {
+      ajusteScore: 0,
+      forcarEspera: false,
+      ocorrenciasErro: 0,
+      taxaSituacao: null,
+      resumo: null
+    };
+  }
+
+  const totalEntradas = (sit.acertos || 0) + (sit.erros || 0);
+  const taxaSituacao = totalEntradas >= 2 ? sit.acertos / totalEntradas : null;
+
+  let ajusteScore = 0;
+  let forcarEspera = false;
+
+  if (totalEntradas >= 2 && taxaSituacao !== null) {
+    if (taxaSituacao >= 0.70) {
+      ajusteScore += 7;
+    } else if (taxaSituacao <= 0.30) {
+      ajusteScore -= 9;
+    }
+  }
+
+  if ((sit.esperasUteis || 0) >= 3 && totalEntradas < 3) {
+    ajusteScore -= 4;
+  }
+
+  const ocorrenciasErro = sit.erros || 0;
+  if (ocorrenciasErro >= 4 && (taxaSituacao === null || taxaSituacao < 0.45)) {
+    forcarEspera = true;
+  }
+
+  const resumo = totalEntradas >= 2
+    ? `situação ${assinaturaAtual}: ${sit.acertos}A/${sit.erros}E (${Math.round(taxaSituacao * 100)}%)`
+    : null;
+
   return {
-    penalidade: Math.min(20, ocorrencias * 6),
-    ocorrencias
+    ajusteScore: clamp(ajusteScore, -14, 10),
+    forcarEspera,
+    ocorrenciasErro,
+    taxaSituacao,
+    resumo
   };
 }
 
@@ -205,7 +288,7 @@ function formatarRetornoServidor(payload, historyData, teoriaUsada) {
 
 // ====================== PRÉ-CONFIRMAÇÃO ADAPTATIVA ======================
 
-function avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga) {
+function avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga, situacao) {
   const v0 = historyData[0]?.mult ?? 0;
   const v1 = historyData[1]?.mult ?? 0;
   const v2 = historyData[2]?.mult ?? 0;
@@ -213,7 +296,6 @@ function avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLong
   let pontosPre = 0;
   const indicios = [];
 
-  // 1. Reação recente saudável ou limpeza isolada sem degradação em cadeia
   if (v0 >= 2.0 && v0 < 12.0 && v1 >= 1.5) {
     pontosPre += 5;
     indicios.push('reação consistente >= 2.00x');
@@ -222,25 +304,26 @@ function avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLong
     indicios.push('queda isolada após base roxa');
   }
 
-  // 2. Janela de 18 com pressão controlada e roxas com boa média
   if (janela18.mediaRoxa18 >= 2.90 && janela18.densAzuis18 <= 0.45) {
     pontosPre += 5;
     indicios.push('roxas de 18v com boa média e baixa pressão azul');
   }
 
-  // 3. Alinhamento com padrões semelhantes recentes
   if (padrao.amostras >= 3 && padrao.taxaPagou2x !== null && padrao.taxaPagou2x >= 0.62) {
     pontosPre += 4;
     indicios.push(`padrão similar com ${(padrao.taxaPagou2x * 100).toFixed(0)}% em 2x+`);
   }
 
-  // 4. Consistência de longo prazo na base
   if (memoriaLonga.correspondencias >= 2 && memoriaLonga.taxa2xHistorica !== null && memoriaLonga.taxa2xHistorica >= 0.62) {
     pontosPre += 3;
     indicios.push('memória longa favorável');
   }
 
-  // Penalidade leve apenas se houver sinais mistos de perda de tração
+  if (situacao.taxaSituacao !== null && situacao.taxaSituacao >= 0.65) {
+    pontosPre += 3;
+    indicios.push('histórico favorável nessa situação');
+  }
+
   if (stats.azuisSeguidas >= 3 || (v0 < 1.3 && v1 < 1.3)) {
     pontosPre -= 6;
     indicios.push('perda de tração curta');
@@ -836,6 +919,9 @@ function analisarHistorico(rawHistory) {
             1.38
           );
         }
+        if (ultimoContextoEntrada) {
+          registrarResultadoSituacao(ultimoContextoEntrada, 'ENTRADA', true);
+        }
         parametrosAdaptativos.sensibilidadeQuebra150 = clamp(
           parametrosAdaptativos.sensibilidadeQuebra150 * 0.98,
           0.75,
@@ -863,11 +949,16 @@ function analisarHistorico(rawHistory) {
         if (ultimoContextoEntrada) {
           assinaturasErros.push(ultimoContextoEntrada);
           if (assinaturasErros.length > 50) assinaturasErros.shift();
+          registrarResultadoSituacao(ultimoContextoEntrada, 'ENTRADA', false);
         }
         reflexaoAtual = `Autocrítica de Erro: Entrada falhou (${ultimaVela.mult.toFixed(2)}x) [${errosConsecutivos} erro(s) seguido(s)].`;
       }
     } else {
       esperasConsecutivas++;
+      const esperaDefendeuBem = !deuBomUltimaRodada || caiuAbaixo150;
+      if (ultimaSituacaoAvaliada) {
+        registrarResultadoSituacao(ultimaSituacaoAvaliada, 'ESPERA', esperaDefendeuBem);
+      }
       if (deuBomUltimaRodada && esperasConsecutivas >= 6) {
         indiceCeticismo = Math.max(0.86, indiceCeticismo - 0.045);
         parametrosAdaptativos.sensibilidadeQuebra150 = clamp(
@@ -898,6 +989,7 @@ function analisarHistorico(rawHistory) {
 
     salvarEstado({
       desempenhoTeorias,
+      memoriaSituacoes,
       indiceCeticismo,
       errosConsecutivos,
       acertosConsecutivos,
@@ -916,8 +1008,8 @@ function analisarHistorico(rawHistory) {
   const estrategiaRosa = avaliarEstrategiaRosaVsRoxa(stats, padrao, armadilha, tetos, memoriaLonga);
   const teoriaEscolhida = escolherMelhorTeoria(stats, padrao, estrategiaRosa, janela18);
   const assinaturaAtual = gerarAssinaturaContexto(stats, tetos, estrategiaRosa.buscarRosa);
-  const memoriaErro = avaliarMemoriaErros(assinaturaAtual);
-  const preConfirmacao = avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga);
+  const situacao = avaliarSituacaoAtual(assinaturaAtual);
+  const preConfirmacao = avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga, situacao);
 
   let acaoDecidida = 'ENTRADA';
   let teoriaUtilizada = teoriaEscolhida.nome;
@@ -954,11 +1046,11 @@ function analisarHistorico(rawHistory) {
     alvoTexto = 'N/A';
     confiancaNumerica = 32;
     nivelCeticismoStr = 'alto';
-  } else if (memoriaErro.ocorrencias >= 4) {
+  } else if (situacao.forcarEspera) {
     acaoDecidida = 'ESPERA';
     teoriaUtilizada = 'nenhuma';
-    sinalTexto = 'Contexto já falhou repetidamente — evitando repetição de erro.';
-    motivoTexto = `Assinatura de contexto (${assinaturaAtual}) já falhou ${memoriaErro.ocorrencias}x.`;
+    sinalTexto = 'Situação com histórico recorrente de falha — priorizando espera.';
+    motivoTexto = `Aprendizado situacional (${situacao.resumo || assinaturaAtual}) recomenda cautela.`;
     alvoTexto = 'N/A';
     confiancaNumerica = 36;
     nivelCeticismoStr = 'alto';
@@ -972,6 +1064,13 @@ function analisarHistorico(rawHistory) {
     if (stats.faseRespiro) scoreBase += 10;
     if (stats.mesaSaudavel) scoreBase += 6;
     if (ultimaVela.mult >= 2.0 && ultimaVela.mult < 8.0) scoreBase += 5;
+
+    if (situacao.ajusteScore !== 0) {
+      scoreBase += situacao.ajusteScore;
+      if (situacao.resumo) {
+        motivoTexto += ` [${situacao.resumo}: ${situacao.ajusteScore > 0 ? '+' : ''}${situacao.ajusteScore} pts].`;
+      }
+    }
 
     scoreBase += preConfirmacao.ajuste;
     if (preConfirmacao.preConfirmada) {
@@ -988,11 +1087,6 @@ function analisarHistorico(rawHistory) {
     if (ultimaVela.mult >= 35.0) {
       scoreBase -= 7;
       motivoTexto += ` Pós-pico alto (${ultimaVela.mult.toFixed(2)}x) com cautela moderada.`;
-    }
-
-    if (memoriaErro.penalidade > 0) {
-      scoreBase -= memoriaErro.penalidade;
-      motivoTexto += ` Contexto semelhante falhou ${memoriaErro.ocorrencias}x (-${memoriaErro.penalidade} pts).`;
     }
 
     if (memoriaLonga.impactoScoreTotal !== 0) {
@@ -1030,6 +1124,7 @@ function analisarHistorico(rawHistory) {
   }
 
   if (novaVelaChegou) {
+    ultimaSituacaoAvaliada = assinaturaAtual;
     if (acaoDecidida === 'ENTRADA') {
       ultimoContextoEntrada = assinaturaAtual;
       entradaPendenteAvaliacao = {
@@ -1037,6 +1132,7 @@ function analisarHistorico(rawHistory) {
         alvo: alvoTexto
       };
     } else {
+      ultimoContextoEntrada = null;
       entradaPendenteAvaliacao = null;
     }
 
