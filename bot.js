@@ -8,7 +8,7 @@ const path = require('path');
 
 // ====================== CONFIGURAÇÃO (PREENCHA COM SEUS DADOS) ======================
 const URL_ALVO = process.env.MONITOR_URL || 'https://pingol.io/game?gameId=6819432&isDemo=false&gameType=SLOT'  ;
-const RENDER_WS_URL = process.env.DASHBOARD_WS_URL || 'wss://seu-servidor.onrender.com';
+const RENDER_WS_URL = process.env.DASHBOARD_WS_URL || 'https://meu-dashboard-0lly.onrender.com';
 
 const CREDENCIAIS = {
   email: process.env.MONITOR_EMAIL || 'gsilva.breno12@gmail.com',
