@@ -48,6 +48,11 @@ let tempoUltimaAtividadeHumana = Date.now();
 let tempoUltimaLeituraValida = Date.now();
 let ultimoTentativaLoginMs = 0;
 let lendoCiclo = false;
+let executandoLogin = false;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function formatarHorarioAtual() {
   return new Date().toTimeString().split(' ')[0];
@@ -180,57 +185,71 @@ function enviarValorFinal(mult, horario, timestamp = Date.now()) {
 
 // ====================== AUTOMAÇÃO DO NAVEGADOR ======================
 async function configurarPagina(page) {
-  await page.setUserAgent(
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
-  );
-  page.setDefaultTimeout(25000);
+  page.setDefaultTimeout(30000);
+  page.setDefaultNavigationTimeout(60000);
 
-  await page.setRequestInterception(true);
-  page.on('request', (req) => {
-    const tipo = req.resourceType();
-    if (tipo === 'media' || tipo === 'font') {
-      req.abort().catch(() => {});
-    } else {
-      req.continue().catch(() => {});
+  // Monitora erros de rede na própria página para diagnóstico claro
+  page.on('requestfailed', (req) => {
+    const falha = req.failure()?.errorText || '';
+    if (!falha.includes('ERR_ABORTED')) {
+      console.warn(`[Rede] Falha ao carregar ${req.url().slice(0, 90)} (${falha})`);
     }
   });
 }
 
+async function navegarComSeguranca(page, url) {
+  try {
+    await page.goto(url, { waitUntil: 'networkidle2', timeout: 45000 });
+  } catch (_) {
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+  }
+}
+
 async function tentarAutoLoginSeNecessario(page) {
-  if (!CREDENCIAIS.email || !CREDENCIAIS.senha) return false;
+  if (!CREDENCIAIS.email || !CREDENCIAIS.senha || executandoLogin) return false;
 
   const agora = Date.now();
   if (agora - ultimoTentativaLoginMs < COOLDOWN_LOGIN_MS) {
     return false;
   }
 
+  executandoLogin = true;
   try {
-    const estadoAuth = await page.evaluate((seletores) => {
-      const urlAtual = window.location.href.toLowerCase();
-      const inputSenha = document.querySelector(seletores.inputSenha);
-      const inputEmail = document.querySelector(seletores.inputEmail);
-      const textoPagina = (document.body?.innerText || '').toLowerCase();
+    let estadoAuth = null;
+    try {
+      estadoAuth = await page.evaluate((seletores) => {
+        const urlAtual = (window.location.href || '').toLowerCase();
+        const inputSenha = document.querySelector(seletores.inputSenha);
+        const inputEmail = document.querySelector(seletores.inputEmail);
+        const textoPagina = (document.body?.innerText || '').toLowerCase();
 
-      const precisaLogin =
-        Boolean(inputSenha) ||
-        urlAtual.includes('login') ||
-        urlAtual.includes('entrar') ||
-        urlAtual.includes('auth') ||
-        (textoPagina.includes('entrar') && textoPagina.includes('senha'));
+        const precisaLogin =
+          Boolean(inputSenha) ||
+          urlAtual.includes('login') ||
+          urlAtual.includes('entrar') ||
+          urlAtual.includes('auth') ||
+          (textoPagina.includes('entrar') && textoPagina.includes('senha'));
 
-      return {
-        precisaLogin,
-        temSenha: Boolean(inputSenha),
-        temEmail: Boolean(inputEmail)
-      };
-    }, SELETORES_HTML);
+        return {
+          precisaLogin,
+          temSenha: Boolean(inputSenha),
+          temEmail: Boolean(inputEmail)
+        };
+      }, SELETORES_HTML);
+    } catch (errEval) {
+      if (errEval.message && errEval.message.includes('Execution context was destroyed')) {
+        await sleep(1500);
+        return true;
+      }
+      throw errEval;
+    }
 
-    if (!estadoAuth.precisaLogin) {
+    if (!estadoAuth || !estadoAuth.precisaLogin) {
       return false;
     }
 
     ultimoTentativaLoginMs = agora;
-    console.log('[Bot] Sessão desconectada ou tela de login detectada. Executando auto-login...');
+    console.log('[Bot] Tela de login detectada. Executando auto-login...');
 
     if (!estadoAuth.temSenha) {
       await page.evaluate(() => {
@@ -240,52 +259,83 @@ async function tentarAutoLoginSeNecessario(page) {
           return t === 'entrar' || t === 'login' || t === 'fazer login' || t === 'acessar';
         });
         if (gatilho) gatilho.click();
-      });
-      await new Promise((r) => setTimeout(r, 1500));
+      }).catch(() => {});
+      await sleep(1500);
     }
 
-    const campoEmail = await page.$(SELETORES_HTML.inputEmail);
-    const campoSenha = await page.$(SELETORES_HTML.inputSenha);
+    const campoEmail = await page.$(SELETORES_HTML.inputEmail).catch(() => null);
+    const campoSenha = await page.$(SELETORES_HTML.inputSenha).catch(() => null);
 
     if (campoEmail) {
       await campoEmail.click({ clickCount: 3 }).catch(() => {});
       await page.keyboard.press('Backspace').catch(() => {});
-      await campoEmail.type(CREDENCIAIS.email, { delay: 35 }).catch(() => {});
+      await campoEmail.type(CREDENCIAIS.email, { delay: 45 }).catch(() => {});
     }
 
     if (campoSenha) {
       await campoSenha.click({ clickCount: 3 }).catch(() => {});
       await page.keyboard.press('Backspace').catch(() => {});
-      await campoSenha.type(CREDENCIAIS.senha, { delay: 35 }).catch(() => {});
-      await page.keyboard.press('Enter').catch(() => {});
+      await campoSenha.type(CREDENCIAIS.senha, { delay: 45 }).catch(() => {});
     }
 
-    await page.evaluate(() => {
+    const navegacaoPromessa = page
+      .waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 12000 })
+      .catch(() => null);
+
+    const clicouBotao = await page.evaluate(() => {
       const botoesSubmit = Array.from(document.querySelectorAll('button[type="submit"], button, input[type="submit"]'));
       const btnEntrar = botoesSubmit.find((el) => {
         const txt = ((el.innerText || el.value || '') + '').trim().toLowerCase();
         return txt.includes('entrar') || txt.includes('login') || txt.includes('acessar');
       });
-      if (btnEntrar) btnEntrar.click();
-    });
+      if (btnEntrar) {
+        btnEntrar.click();
+        return true;
+      }
+      return false;
+    }).catch(() => false);
 
-    await new Promise((r) => setTimeout(r, 3500));
+    if (!clicouBotao && campoSenha) {
+      await page.keyboard.press('Enter').catch(() => {});
+    }
 
-    if (URL_ALVO && page.url() !== URL_ALVO) {
-      await page.goto(URL_ALVO, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
-      await new Promise((r) => setTimeout(r, 2500));
+    await navegacaoPromessa;
+    await sleep(4000);
+
+    // Verifica se apareceu erro de rede na tela após login
+    const temErroRede = await page.evaluate(() => {
+      const txt = (document.body?.innerText || '').toLowerCase();
+      return txt.includes('network erro') || txt.includes('network error') || txt.includes('erro de rede');
+    }).catch(() => false);
+
+    if (temErroRede) {
+      console.warn('[Bot] Página exibiu erro de rede após login. Aguardando estabilização antes de prosseguir...');
+      await sleep(5000);
+    }
+
+    const urlAtualAposLogin = page.url();
+    if (URL_ALVO && urlAtualAposLogin && !urlAtualAposLogin.startsWith(URL_ALVO.split('?')[0])) {
+      await navegarComSeguranca(page, URL_ALVO);
+      await sleep(2500);
     }
 
     tempoUltimaLeituraValida = Date.now();
-    console.log('[Bot] Auto-login concluído. Retomando leitura...');
+    console.log('[Bot] Auto-login finalizado. Retomando leitura...');
     return true;
   } catch (errLogin) {
+    if (errLogin.message && errLogin.message.includes('Execution context was destroyed')) {
+      console.log('[Bot] Contexto trocou durante navegação de login; aguardando estabilização...');
+      await sleep(1500);
+      return true;
+    }
     console.warn('[Bot] Falha pontual no auto-login:', errLogin.message);
     return false;
+  } finally {
+    executandoLogin = false;
   }
 }
 
-// Extrai os valores finais mais recentes (foco no valor encerrado, ignorando contadores em andamento)
+// Extrai os valores finais mais recentes (foco no valor encerrado)
 async function extrairValoresFinaisTopo(frames) {
   for (const frame of frames) {
     try {
@@ -368,7 +418,7 @@ async function extrairValoresFinaisTopo(frames) {
 async function rodarMonitoramento() {
   if (!URL_ALVO) {
     console.warn('[Bot] URL_ALVO não preenchida. Defina a URL no topo do bot.js antes de rodar.');
-    await new Promise((r) => setTimeout(r, 10000));
+    await sleep(10000);
     return;
   }
 
@@ -380,6 +430,7 @@ async function rodarMonitoramento() {
   chaveCandidata = null;
   contadorEstabilidade = 0;
   lendoCiclo = false;
+  executandoLogin = false;
   tempoUltimaLeituraValida = Date.now();
 
   const browser = await puppeteer.launch({
@@ -401,9 +452,9 @@ async function rodarMonitoramento() {
   await configurarPagina(page);
 
   console.log(`[Bot] Acessando ${URL_ALVO}...`);
-  await page.goto(URL_ALVO, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await navegarComSeguranca(page, URL_ALVO);
 
-  await new Promise((r) => setTimeout(r, 2500));
+  await sleep(2500);
   await tentarAutoLoginSeNecessario(page);
 
   console.log('[Bot] Monitoramento ativo (instância única — captura de valor final).');
@@ -411,9 +462,9 @@ async function rodarMonitoramento() {
 
   try {
     while (true) {
-      await new Promise((r) => setTimeout(r, INTERVALO_POLLING_MS));
+      await sleep(INTERVALO_POLLING_MS);
 
-      if (lendoCiclo) continue;
+      if (lendoCiclo || executandoLogin) continue;
       lendoCiclo = true;
 
       try {
@@ -433,12 +484,12 @@ async function rodarMonitoramento() {
             ? '90s sem novos valores finais (possível desconexão ou travamento)'
             : 'reciclagem periódica de 60min';
           console.log(`[Bot] Recarregando página (${motivo})...`);
-          await page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
+          await navegarComSeguranca(page, URL_ALVO);
           ultimoReloadMs = Date.now();
           tempoUltimaLeituraValida = Date.now();
           chaveCandidata = null;
           contadorEstabilidade = 0;
-          await new Promise((r) => setTimeout(r, 2000));
+          await sleep(2000);
           await tentarAutoLoginSeNecessario(page);
           continue;
         }
@@ -538,6 +589,10 @@ async function rodarMonitoramento() {
           }
         }
       } catch (erroCiclo) {
+        if (erroCiclo.message && erroCiclo.message.includes('Execution context was destroyed')) {
+          await sleep(1000);
+          continue;
+        }
         if (
           erroCiclo.message.includes('Target closed') ||
           erroCiclo.message.includes('Session closed') ||
@@ -551,6 +606,7 @@ async function rodarMonitoramento() {
     }
   } finally {
     lendoCiclo = false;
+    executandoLogin = false;
     await browser.close().catch(() => {});
   }
 }
@@ -561,7 +617,7 @@ async function iniciarBotResiliente() {
       await rodarMonitoramento();
     } catch (erroGrave) {
       console.error('[Bot] Erro crítico no ciclo do navegador:', erroGrave.message);
-      await new Promise((r) => setTimeout(r, 4000));
+      await sleep(4000);
     }
   }
 }
