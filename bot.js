@@ -7,7 +7,7 @@ const WebSocket = require('ws');
 const path = require('path');
 
 // ====================== CONFIGURAÇÃO (PREENCHA COM SEUS DADOS) ======================
-const RENDER_WS_URL = process.env.DASHBOARD_WS_URL || 'wss://seu-servidor.onrender.com';
+const RENDER_WS_URL = process.env.DASHBOARD_WS_URL || 'https://meu-dashboard-0lly.onrender.com/';
 
 const CREDENCIAIS = {
   email: process.env.MONITOR_EMAIL || 'breno.g.silva2003@gmail.com',
