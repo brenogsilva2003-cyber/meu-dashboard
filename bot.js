@@ -11,7 +11,7 @@ const RENDER_WS_URL = 'wss://meu-dashboard-0lly.onrender.com';
 
 const CREDENCIAIS = {
   email: process.env.MAPA_EMAIL || 'breno.g.silva2003@gmail.com',
-  senha: process.env.MAPA_SENHA || 'Breno2003'
+  senha: process.env.MAPA_SENHA || 'Breno2003.'
 };
 
 const INTERVALO_POLLING_MS = 500;
