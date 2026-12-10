@@ -1,4 +1,4 @@
-// monitor_duplo.js - Monitoramento paralelo resiliente via Puppeteer + WebSocket
+// bot.js - Monitoramento de https://mapadasvelas.com/history?game=1 via Puppeteer + WebSocket
 const puppeteer = require('puppeteer-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 puppeteer.use(StealthPlugin());
@@ -6,135 +6,55 @@ puppeteer.use(StealthPlugin());
 const WebSocket = require('ws');
 const path = require('path');
 
-// ====================== CONFIGURAÇÃO (PREENCHA COM SEUS DADOS) ======================
-const RENDER_WS_URL = process.env.DASHBOARD_WS_URL || 'https://meu-dashboard-0lly.onrender.com/';
+const URL_HISTORICO = 'https://mapadasvelas.com/history?game=1';
+const RENDER_WS_URL = 'wss://meu-dashboard-0lly.onrender.com';
 
 const CREDENCIAIS = {
-  email: process.env.MONITOR_EMAIL || 'breno.g.silva2003@gmail.com',
-  senha: process.env.MONITOR_SENHA || 'Breno2003.'
+  email: process.env.MAPA_EMAIL || 'breno.g.silva@gmail.com',
+  senha: process.env.MAPA_SENHA || 'breno2003'
 };
 
-// Configure aqui as duas URLs / instâncias que deseja monitorar em paralelo
-const FONTES_MONITORAMENTO = [
-  {
-    id: 'fonte_1',
-    nome: 'Monitor 1',
-    url: process.env.URL_FONTE_1 || 'https://mapadasvelas.com/history',
-    pastaSessao: path.join(__dirname, 'sessao_monitor_1')
-  },
-  {
-    id: 'fonte_2',
-    nome: 'Monitor 2',
-    url: process.env.URL_FONTE_2 || 'https://mapadasvelas.com/history?game=1',
-    pastaSessao: path.join(__dirname, 'sessao_monitor_2')
-  }
-];
-
-// Seletores opcionais (ajuste conforme o HTML da página alvo)
-const SELETORES_HTML = {
-  inputEmail: 'input[type="email"], input[name*="email" i], input[name*="user" i], input[name*="login" i]',
-  inputSenha: 'input[type="password"]',
-  // Ex.: '.card-valor, .historico-item' ou deixe genérico para varredura por padrão numérico
-  containerItens: 'div, span, button, li, a'
-};
-
-// Parâmetros de resiliência e leitura
 const INTERVALO_POLLING_MS = 500;
 const LIMIAR_ESTABILIDADE = 2;
 const JANELA_ANTI_DUPLICATA_MS = 10000;
-const INTERVALO_RELOAD_MS = 60 * 60 * 1000; // Recicla a página a cada 60 min para liberar memória
-const TEMPO_MAX_SEM_DADO_MS = 90000;      // Recarrega se ficar 90s sem detectar novos registros
+const INTERVALO_RELOAD_MS = 60 * 60 * 1000; // Recicla a cada 60 min para estabilidade de memória
+const TEMPO_MAX_SEM_VELA_MS = 90000; // Só recarrega se ficar 90s sem novas velas
 const COOLDOWN_LOGIN_MS = 20000;
 
-// ====================== WEBSOCKET COMPARTILHADO COM FILA OFFLINE ======================
-let ws = null;
-let pingInterval = null;
+let ws;
+let pingInterval;
 let reconectarTimer = null;
-const filaOffline = [];
+let filaOffline = [];
 
-function conectarWebSocket() {
-  if (reconectarTimer) {
-    clearTimeout(reconectarTimer);
-    reconectarTimer = null;
-  }
+let baselineCapturado = false;
+let chavesEnviadasSet = new Set();
+let chavesEnviadasOrdem = [];
 
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-    return;
-  }
+let chaveCandidata = null;
+let contadorEstabilidade = 0;
 
-  console.log('[WS] Conectando ao servidor WebSocket...');
-  ws = new WebSocket(RENDER_WS_URL);
+let ultimaVelaEnviada = null;
+let ultimoTimestampEnvio = 0;
+let tempoUltimaAtividadeHumana = Date.now();
+let tempoUltimaVelaDetectada = Date.now();
+let ultimoTentativaLoginMs = 0;
+let lendoCiclo = false;
 
-  ws.on('open', () => {
-    console.log('[WS] Conectado com sucesso.');
-
-    while (filaOffline.length > 0 && ws.readyState === WebSocket.OPEN) {
-      const pendente = filaOffline.shift();
-      ws.send(JSON.stringify(pendente));
-      console.log(`[WS][${pendente.origem}] Fila offline enviada: ${pendente.mult.toFixed(2)} às ${pendente.time}`);
-    }
-
-    clearInterval(pingInterval);
-    pingInterval = setInterval(() => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.ping();
-        } catch (_) {}
-      }
-    }, 25000);
-  });
-
-  ws.on('pong', () => {});
-
-  ws.on('error', (err) => {
-    console.error('[WS] Erro na conexão:', err.message);
-  });
-
-  ws.on('close', (code) => {
-    console.warn(`[WS] Desconectado (código ${code}). Reconectando em 3s...`);
-    clearInterval(pingInterval);
-    reconectarTimer = setTimeout(conectarWebSocket, 3000);
-  });
-}
-
-function enviarRegistro(origem, mult, horario, timestamp = Date.now()) {
-  const payload = {
-    origem,
-    mult: Number(mult),
-    time: horario,
-    timestamp
-  };
-
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
-    console.log(`[${origem}] Novo registro enviado: ${payload.mult.toFixed(2)} às ${payload.time}`);
-  } else {
-    filaOffline.push(payload);
-    if (filaOffline.length > 100) {
-      filaOffline.shift();
-    }
-    console.log(`[${origem}] WS offline — registro enfileirado (${filaOffline.length}): ${payload.mult.toFixed(2)} às ${payload.time}`);
-  }
-}
-
-// ====================== UTILITÁRIOS DE PARSE & TEMPO ======================
 function formatarHorarioAtual() {
   return new Date().toTimeString().split(' ')[0];
 }
 
-function normalizarHorario(horaBruta) {
-  if (!horaBruta) return null;
-  const partes = horaBruta.split(':');
-  if (partes.length === 2) {
-    return `${partes[0].padStart(2, '0')}:${partes[1].padStart(2, '0')}:00`;
+function registrarChaveEnviada(chave) {
+  if (chavesEnviadasSet.has(chave)) return;
+  chavesEnviadasSet.add(chave);
+  chavesEnviadasOrdem.push(chave);
+  if (chavesEnviadasOrdem.length > 300) {
+    const antiga = chavesEnviadasOrdem.shift();
+    chavesEnviadasSet.delete(antiga);
   }
-  if (partes.length === 3) {
-    return `${partes[0].padStart(2, '0')}:${partes[1].padStart(2, '0')}:${partes[2].padStart(2, '0')}`;
-  }
-  return null;
 }
 
-function parseValorNumerico(textoBruto) {
+function parseMultiplicador(textoBruto) {
   if (!textoBruto) return NaN;
   let limpo = String(textoBruto)
     .replace(/x/gi, '')
@@ -172,7 +92,65 @@ function parseValorNumerico(textoBruto) {
   return parseFloat(limpo);
 }
 
-// ====================== AUTOMAÇÃO DE NAVEGADOR POR INSTÂNCIA ======================
+function conectarWebSocket() {
+  if (reconectarTimer) {
+    clearTimeout(reconectarTimer);
+    reconectarTimer = null;
+  }
+
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
+  console.log('[Bot] Conectando ao WebSocket do dashboard...');
+  ws = new WebSocket(RENDER_WS_URL);
+
+  ws.on('open', () => {
+    console.log('[Bot] WebSocket conectado com sucesso.');
+
+    while (filaOffline.length > 0 && ws.readyState === WebSocket.OPEN) {
+      const pendente = filaOffline.shift();
+      ws.send(JSON.stringify(pendente));
+      console.log(`[Bot] Fila offline enviada: ${pendente.mult.toFixed(2)}x às ${pendente.time}`);
+    }
+
+    clearInterval(pingInterval);
+    pingInterval = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.ping();
+        } catch (_) {}
+      }
+    }, 25000);
+  });
+
+  ws.on('pong', () => {});
+
+  ws.on('error', (err) => {
+    console.error('[Bot] Erro no WebSocket:', err.message);
+  });
+
+  ws.on('close', (code) => {
+    console.warn(`[Bot] WebSocket desconectado (código ${code}). Reconectando em 3s...`);
+    clearInterval(pingInterval);
+    reconectarTimer = setTimeout(conectarWebSocket, 3000);
+  });
+}
+
+conectarWebSocket();
+iniciarBotResiliente();
+
+async function iniciarBotResiliente() {
+  while (true) {
+    try {
+      await rodarMonitoramento();
+    } catch (erroGrave) {
+      console.error('[Bot] Erro crítico no ciclo do navegador:', erroGrave.message);
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+  }
+}
+
 async function configurarPagina(page) {
   await page.setUserAgent(
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
@@ -190,56 +168,79 @@ async function configurarPagina(page) {
   });
 }
 
-async function tentarAutoLoginSeNecessario(page, fonte, estado) {
-  if (!CREDENCIAIS.email || !CREDENCIAIS.senha) return false;
+async function ajustarFiltroLeve100Velas(page) {
+  try {
+    await page.evaluate(() => {
+      const botoes = Array.from(document.querySelectorAll('button, div, span, a'));
+      const btn100 = botoes.find((el) => {
+        const txt = (el.innerText || '').trim();
+        const rect = el.getBoundingClientRect();
+        return txt === '100' && rect.width > 20 && rect.width < 120 && rect.height > 18 && rect.height < 70;
+      });
+      if (btn100) {
+        btn100.click();
+      }
+    });
+  } catch (_) {}
+}
 
+async function tentarAutoLoginSeNecessario(page) {
   const agora = Date.now();
-  if (agora - estado.ultimoTentativaLoginMs < COOLDOWN_LOGIN_MS) {
+  if (agora - ultimoTentativaLoginMs < COOLDOWN_LOGIN_MS) {
     return false;
   }
 
   try {
-    const estadoAuth = await page.evaluate((seletores) => {
+    const estadoAuth = await page.evaluate(() => {
       const urlAtual = window.location.href.toLowerCase();
-      const inputSenha = document.querySelector(seletores.inputSenha);
-      const inputEmail = document.querySelector(seletores.inputEmail);
-      const textoPagina = (document.body?.innerText || '').toLowerCase();
+      const inputSenha = document.querySelector('input[type="password"]');
+      const inputEmail =
+        document.querySelector('input[type="email"]') ||
+        document.querySelector('input[name*="email" i]') ||
+        document.querySelector('input[name*="user" i]') ||
+        document.querySelector('input[name*="login" i]') ||
+        document.querySelector('input[type="text"]');
 
+      const textoPagina = (document.body?.innerText || '').toLowerCase();
       const precisaLogin =
         Boolean(inputSenha) ||
         urlAtual.includes('login') ||
         urlAtual.includes('entrar') ||
         urlAtual.includes('auth') ||
-        (textoPagina.includes('entrar') && textoPagina.includes('senha'));
+        (textoPagina.includes('entrar') && textoPagina.includes('senha') && !textoPagina.includes('ao vivo'));
 
       return {
         precisaLogin,
         temSenha: Boolean(inputSenha),
         temEmail: Boolean(inputEmail)
       };
-    }, SELETORES_HTML);
+    });
 
     if (!estadoAuth.precisaLogin) {
       return false;
     }
 
-    estado.ultimoTentativaLoginMs = agora;
-    console.log(`[${fonte.nome}] Tela de autenticação detectada. Executando auto-login...`);
+    ultimoTentativaLoginMs = agora;
+    console.log('[Bot] Sessão desconectada ou tela de login detectada. Executando auto-login...');
 
     if (!estadoAuth.temSenha) {
+      // Se houver botão/link de login na página antes do formulário, tenta clicar nele
       await page.evaluate(() => {
         const alvos = Array.from(document.querySelectorAll('a, button'));
         const gatilho = alvos.find((el) => {
           const t = (el.innerText || '').trim().toLowerCase();
-          return t === 'entrar' || t === 'login' || t === 'fazer login' || t === 'acessar';
+          return t === 'entrar' || t === 'login' || t === 'fazer login' || t.includes('entrar');
         });
         if (gatilho) gatilho.click();
       });
       await new Promise((r) => setTimeout(r, 1500));
     }
 
-    const campoEmail = await page.$(SELETORES_HTML.inputEmail);
-    const campoSenha = await page.$(SELETORES_HTML.inputSenha);
+    const emailSelector = 'input[type="email"], input[name*="email" i], input[name*="user" i], input[name*="login" i]';
+    const senhaSelector = 'input[type="password"]';
+
+    const campoEmail = await page.$(emailSelector);
+    const campoSenha = await page.$(senhaSelector);
 
     if (campoEmail) {
       await campoEmail.click({ clickCount: 3 }).catch(() => {});
@@ -265,37 +266,38 @@ async function tentarAutoLoginSeNecessario(page, fonte, estado) {
 
     await new Promise((r) => setTimeout(r, 3500));
 
-    if (fonte.url && page.url() !== fonte.url) {
-      await page.goto(fonte.url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    if (!page.url().includes('/history')) {
+      await page.goto(URL_HISTORICO, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
       await new Promise((r) => setTimeout(r, 2500));
     }
 
-    estado.tempoUltimaLeituraValida = Date.now();
-    console.log(`[${fonte.nome}] Auto-login concluído. Retomando leitura...`);
+    await ajustarFiltroLeve100Velas(page);
+    tempoUltimaVelaDetectada = Date.now();
+    console.log('[Bot] Auto-login concluído. Retomando leitura das velas...');
     return true;
   } catch (errLogin) {
-    console.warn(`[${fonte.nome}] Falha pontual no auto-login:`, errLogin.message);
+    console.warn('[Bot] Falha pontual no auto-login:', errLogin.message);
     return false;
   }
 }
 
-async function extrairRegistrosTopo(frames) {
+async function extrairVelasTopo(frames) {
   for (const frame of frames) {
     try {
-      const itens = await frame.evaluate((seletorContainer) => {
-        const regexValor = /\b\d{1,6}(?:[.,]\d{3})*(?:[.,]\d{1,2})?x?\b/i;
+      const cards = await frame.evaluate(() => {
+        const regexMult = /\b\d{1,6}(?:[.,]\d{3})*(?:[.,]\d{1,2})?x\b/i;
         const regexHora = /\b([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\b/;
-        const todosValoresGlobal = /\b\d{1,6}(?:[.,]\d{3})*(?:[.,]\d{1,2})?x?\b/gi;
+        const todosMultGlobal = /\b\d{1,6}(?:[.,]\d{3})*(?:[.,]\d{1,2})?x\b/gi;
 
-        const candidatos = document.querySelectorAll(seletorContainer);
+        const candidatos = document.querySelectorAll('div, span, button, li, a');
         const encontrados = [];
 
         for (let i = 0; i < candidatos.length; i++) {
           const el = candidatos[i];
           const texto = (el.innerText || '').trim();
-          if (!texto || texto.length > 80 || !regexValor.test(texto)) continue;
+          if (!texto || texto.length > 80 || !regexMult.test(texto)) continue;
 
-          const matches = texto.match(todosValoresGlobal);
+          const matches = texto.match(todosMultGlobal);
           if (!matches || matches.length !== 1) continue;
 
           const rect = el.getBoundingClientRect();
@@ -304,17 +306,17 @@ async function extrairRegistrosTopo(frames) {
             rect.height < 22 ||
             rect.width > 340 ||
             rect.height > 240 ||
-            rect.top < 80 ||
+            rect.top < 120 ||
             rect.bottom < 0
           ) {
             continue;
           }
 
-          const valorMatch = texto.match(regexValor);
+          const multMatch = texto.match(regexMult);
           const horaMatch = texto.match(regexHora);
 
           encontrados.push({
-            valorTexto: valorMatch ? valorMatch[0] : '',
+            multTexto: multMatch ? multMatch[0] : '',
             horaTexto: horaMatch ? horaMatch[0] : null,
             top: Math.round(rect.top),
             left: Math.round(rect.left),
@@ -335,7 +337,7 @@ async function extrairRegistrosTopo(frames) {
           const cur = encontrados[i];
           const duplicadoVisual = unicos.some(
             (u) =>
-              u.valorTexto === cur.valorTexto &&
+              u.multTexto === cur.multTexto &&
               u.horaTexto === cur.horaTexto &&
               Math.abs(u.top - cur.top) <= 12 &&
               Math.abs(u.left - cur.left) <= 12
@@ -347,10 +349,10 @@ async function extrairRegistrosTopo(frames) {
         }
 
         return unicos;
-      }, SELETORES_HTML.containerItens);
+      });
 
-      if (Array.isArray(itens) && itens.length > 0) {
-        return itens;
+      if (Array.isArray(cards) && cards.length > 0) {
+        return cards;
       }
     } catch (_) {}
   }
@@ -358,167 +360,155 @@ async function extrairRegistrosTopo(frames) {
   return [];
 }
 
-// ====================== LOOP ISOLADO POR FONTE ======================
-function criarEstadoMonitor() {
-  const chavesSet = new Set();
-  const chavesOrdem = [];
+async function rodarMonitoramento() {
+  const caminhoSessao = path.join(__dirname, 'sessao_mapa_velas');
 
-  return {
-    baselineCapturado: false,
-    chavesSet,
-    registrarChave(chave) {
-      if (chavesSet.has(chave)) return;
-      chavesSet.add(chave);
-      chavesOrdem.push(chave);
-      if (chavesOrdem.length > 300) {
-        const antiga = chavesOrdem.shift();
-        chavesSet.delete(antiga);
-      }
-    },
-    chaveCandidata: null,
-    contadorEstabilidade: 0,
-    ultimoValorEnviado: null,
-    ultimoTimestampEnvio: 0,
-    tempoUltimaAtividadeHumana: Date.now(),
-    tempoUltimaLeituraValida: Date.now(),
-    ultimoTentativaLoginMs: 0,
-    lendoCiclo: false
-  };
-}
-
-async function rodarCicloNavegador(fonte) {
-  const estado = criarEstadoMonitor();
+  baselineCapturado = false;
+  chavesEnviadasSet.clear();
+  chavesEnviadasOrdem = [];
+  chaveCandidata = null;
+  contadorEstabilidade = 0;
+  lendoCiclo = false;
+  tempoUltimaVelaDetectada = Date.now();
 
   const browser = await puppeteer.launch({
     headless: false,
     defaultViewport: null,
-    userDataDir: fonte.pastaSessao,
+    userDataDir: caminhoSessao,
     args: [
+      '--start-maximized',
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
       '--disable-background-timer-throttling',
       '--disable-renderer-backgrounding',
-      '--disable-blink-features=AutomationControlled',
-      '--window-size=1280,800'
+      '--disable-blink-features=AutomationControlled'
     ]
   });
 
   const page = await browser.newPage();
   await configurarPagina(page);
 
-  console.log(`[${fonte.nome}] Acessando ${fonte.url}...`);
-  await page.goto(fonte.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  console.log(`[Bot] Acessando ${URL_HISTORICO}...`);
+  await page.goto(URL_HISTORICO, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
   await new Promise((r) => setTimeout(r, 2500));
-  await tentarAutoLoginSeNecessario(page, fonte, estado);
+  await tentarAutoLoginSeNecessario(page);
+  await ajustarFiltroLeve100Velas(page);
 
-  console.log(`[${fonte.nome}] Monitoramento ativo (modo somente leitura / sem interação de transação).`);
+  console.log('[Bot] Aguardando carregamento inicial da grade de velas...');
+  await new Promise((r) => setTimeout(r, 2000));
+
+  console.log('[Bot] Monitoramento ativo (modo análise manual — sem clique automático de aposta).');
   let ultimoReloadMs = Date.now();
 
   try {
     while (true) {
       await new Promise((r) => setTimeout(r, INTERVALO_POLLING_MS));
 
-      if (estado.lendoCiclo) continue;
-      estado.lendoCiclo = true;
+      if (lendoCiclo) continue;
+      lendoCiclo = true;
 
       try {
         if (!page || page.isClosed()) {
-          throw new Error('Página fechada.');
+          throw new Error('A página do navegador foi fechada.');
         }
 
-        const fezLogin = await tentarAutoLoginSeNecessario(page, fonte, estado);
-        if (fezLogin) continue;
-
-        const agora = Date.now();
-        const tempoSemDado = agora - estado.tempoUltimaLeituraValida;
-        const tempoDesdeReload = agora - ultimoReloadMs;
-
-        if (tempoDesdeReload >= INTERVALO_RELOAD_MS || tempoSemDado >= TEMPO_MAX_SEM_DADO_MS) {
-          const motivo = tempoSemDado >= TEMPO_MAX_SEM_DADO_MS
-            ? '90s sem novos registros (possível travamento ou sessão expirada)'
-            : 'reciclagem periódica de 60min';
-          console.log(`[${fonte.nome}] Recarregando página (${motivo})...`);
-          await page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
-          ultimoReloadMs = Date.now();
-          estado.tempoUltimaLeituraValida = Date.now();
-          estado.chaveCandidata = null;
-          estado.contadorEstabilidade = 0;
-          await new Promise((r) => setTimeout(r, 2000));
-          await tentarAutoLoginSeNecessario(page, fonte, estado);
+        const fezLogin = await tentarAutoLoginSeNecessario(page);
+        if (fezLogin) {
           continue;
         }
 
-        // Mantém a aba ativa com movimento leve de cursor
-        if (agora - estado.tempoUltimaAtividadeHumana > 60000) {
-          page.mouse.move(Math.random() * 300 + 150, Math.random() * 250 + 150).catch(() => {});
-          estado.tempoUltimaAtividadeHumana = agora;
+        const agora = Date.now();
+        const tempoSemVela = agora - tempoUltimaVelaDetectada;
+        const tempoDesdeReload = agora - ultimoReloadMs;
+
+        if (tempoDesdeReload >= INTERVALO_RELOAD_MS || tempoSemVela >= TEMPO_MAX_SEM_VELA_MS) {
+          const motivoReload = tempoSemVela >= TEMPO_MAX_SEM_VELA_MS
+            ? 'site sem novas velas por 90s (possível engasgo ou sessão expirada)'
+            : 'reciclagem periódica de 60min';
+          console.log(`[Bot] Recarregando aba (${motivoReload})...`);
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
+          ultimoReloadMs = Date.now();
+          tempoUltimaVelaDetectada = Date.now();
+          chaveCandidata = null;
+          contadorEstabilidade = 0;
+          await new Promise((r) => setTimeout(r, 2000));
+          await tentarAutoLoginSeNecessario(page);
+          await ajustarFiltroLeve100Velas(page);
+          continue;
         }
 
-        const itensTopo = await extrairRegistrosTopo(page.frames());
-        if (!itensTopo.length) continue;
+        if (agora - tempoUltimaAtividadeHumana > 180000) {
+          page.mouse.move(Math.random() * 300 + 150, Math.random() * 250 + 150).catch(() => {});
+          tempoUltimaAtividadeHumana = agora;
+        }
 
-        const registrosValidos = [];
-        for (const item of itensTopo) {
-          const valor = parseValorNumerico(item.valorTexto);
+        const cardsTopo = await extrairVelasTopo(page.frames());
+        if (!cardsTopo.length) {
+          continue;
+        }
+
+        const velasValidas = [];
+        for (const card of cardsTopo) {
+          const valor = parseMultiplicador(card.multTexto);
           if (isNaN(valor) || valor < 1.0 || valor >= 1000000.0) continue;
-          const valorFormatado = Number(valor.toFixed(2));
-          const horarioExtraido = normalizarHorario(item.horaTexto) || formatarHorarioAtual();
-          const chave = `${fonte.id}|${valorFormatado.toFixed(2)}|${horarioExtraido}`;
-          registrosValidos.push({
-            mult: valorFormatado,
+          const multFormatado = Number(valor.toFixed(2));
+          const horarioExtraido = normalizarHorario(card.horaTexto) || formatarHorarioAtual();
+          const chave = `${multFormatado.toFixed(2)}|${horarioExtraido}`;
+          velasValidas.push({
+            mult: multFormatado,
             time: horarioExtraido,
             chave
           });
         }
 
-        if (!registrosValidos.length) continue;
+        if (!velasValidas.length) continue;
 
-        const topoAtual = registrosValidos[0];
+        const topoAtual = velasValidas[0];
 
-        if (!estado.baselineCapturado) {
-          if (topoAtual.chave === estado.chaveCandidata) {
-            estado.contadorEstabilidade++;
+        if (!baselineCapturado) {
+          if (topoAtual.chave === chaveCandidata) {
+            contadorEstabilidade++;
           } else {
-            estado.chaveCandidata = topoAtual.chave;
-            estado.contadorEstabilidade = 1;
+            chaveCandidata = topoAtual.chave;
+            contadorEstabilidade = 1;
           }
 
-          if (estado.contadorEstabilidade >= LIMIAR_ESTABILIDADE) {
-            estado.baselineCapturado = true;
-            estado.tempoUltimaLeituraValida = Date.now();
-            for (const r of registrosValidos) {
-              estado.registrarChave(r.chave);
+          if (contadorEstabilidade >= LIMIAR_ESTABILIDADE) {
+            baselineCapturado = true;
+            tempoUltimaVelaDetectada = Date.now();
+            for (const v of velasValidas) {
+              registrarChaveEnviada(v.chave);
             }
-            estado.chaveCandidata = null;
-            estado.contadorEstabilidade = 0;
-            console.log(`[${fonte.nome}] Baseline inicial capturado (${topoAtual.mult.toFixed(2)} às ${topoAtual.time}). Aguardando atualizações...`);
+            chaveCandidata = null;
+            contadorEstabilidade = 0;
+            console.log(`[Bot] Baseline inicial ignorado (${topoAtual.mult.toFixed(2)}x às ${topoAtual.time}). Aguardando nova vela...`);
           }
           continue;
         }
 
-        if (estado.chavesSet.has(topoAtual.chave)) {
-          estado.chaveCandidata = null;
-          estado.contadorEstabilidade = 0;
+        if (chavesEnviadasSet.has(topoAtual.chave)) {
+          chaveCandidata = null;
+          contadorEstabilidade = 0;
           continue;
         }
 
-        if (topoAtual.chave === estado.chaveCandidata) {
-          estado.contadorEstabilidade++;
+        if (topoAtual.chave === chaveCandidata) {
+          contadorEstabilidade++;
         } else {
-          estado.chaveCandidata = topoAtual.chave;
-          estado.contadorEstabilidade = 1;
+          chaveCandidata = topoAtual.chave;
+          contadorEstabilidade = 1;
         }
 
-        if (estado.contadorEstabilidade >= LIMIAR_ESTABILIDADE) {
-          estado.chaveCandidata = null;
-          estado.contadorEstabilidade = 0;
+        if (contadorEstabilidade >= LIMIAR_ESTABILIDADE) {
+          chaveCandidata = null;
+          contadorEstabilidade = 0;
 
           const pendentesParaEnviar = [];
-          for (const r of registrosValidos) {
-            if (!estado.chavesSet.has(r.chave)) {
-              pendentesParaEnviar.push(r);
+          for (const v of velasValidas) {
+            if (!chavesEnviadasSet.has(v.chave)) {
+              pendentesParaEnviar.push(v);
             } else {
               break;
             }
@@ -530,18 +520,18 @@ async function rodarCicloNavegador(fonte) {
           for (let idx = 0; idx < pendentesParaEnviar.length; idx++) {
             const item = pendentesParaEnviar[idx];
             const duplicataCurta =
-              item.mult === estado.ultimoValorEnviado &&
-              tsBase - estado.ultimoTimestampEnvio < JANELA_ANTI_DUPLICATA_MS;
+              item.mult === ultimaVelaEnviada &&
+              tsBase - ultimoTimestampEnvio < JANELA_ANTI_DUPLICATA_MS;
 
-            estado.registrarChave(item.chave);
-            estado.tempoUltimaLeituraValida = Date.now();
+            registrarChaveEnviada(item.chave);
+            tempoUltimaVelaDetectada = Date.now();
 
             if (!duplicataCurta) {
-              estado.ultimoValorEnviado = item.mult;
-              estado.ultimoTimestampEnvio = tsBase + idx;
-              enviarRegistro(fonte.id, item.mult, item.time, tsBase + idx);
+              ultimaVelaEnviada = item.mult;
+              ultimoTimestampEnvio = tsBase + idx;
+              enviarVela(item.mult, item.time, tsBase + idx);
             } else {
-              console.log(`[${fonte.nome}] Leitura redundante ignorada: ${item.mult.toFixed(2)} (${item.time})`);
+              console.log(`[Bot] Leitura redundante ignorada: ${item.mult.toFixed(2)}x (${item.time})`);
             }
           }
         }
@@ -554,33 +544,42 @@ async function rodarCicloNavegador(fonte) {
           throw erroCiclo;
         }
       } finally {
-        estado.lendoCiclo = false;
+        lendoCiclo = false;
       }
     }
   } finally {
-    estado.lendoCiclo = false;
+    lendoCiclo = false;
     await browser.close().catch(() => {});
   }
 }
 
-async function iniciarMonitorResiliente(fonte) {
-  if (!fonte.url) {
-    console.warn(`[${fonte.nome}] URL não configurada. Ignorando esta instância.`);
-    return;
+function normalizarHorario(horaBruta) {
+  if (!horaBruta) return null;
+  const partes = horaBruta.split(':');
+  if (partes.length === 2) {
+    return `${partes[0].padStart(2, '0')}:${partes[1].padStart(2, '0')}:00`;
   }
-
-  while (true) {
-    try {
-      await rodarCicloNavegador(fonte);
-    } catch (erroGrave) {
-      console.error(`[${fonte.nome}] Erro crítico no ciclo do navegador:`, erroGrave.message);
-      await new Promise((r) => setTimeout(r, 4000));
-    }
+  if (partes.length === 3) {
+    return `${partes[0].padStart(2, '0')}:${partes[1].padStart(2, '0')}:${partes[2].padStart(2, '0')}`;
   }
+  return null;
 }
 
-// ====================== INICIALIZAÇÃO ======================
-conectarWebSocket();
-for (const fonte of FONTES_MONITORAMENTO) {
-  iniciarMonitorResiliente(fonte);
+function enviarVela(mult, horario, timestamp = Date.now()) {
+  const payload = {
+    mult: Number(mult),
+    time: horario,
+    timestamp
+  };
+
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+    console.log(`[Bot] Nova vela enviada: ${payload.mult.toFixed(2)}x às ${payload.time}`);
+  } else {
+    filaOffline.push(payload);
+    if (filaOffline.length > 50) {
+      filaOffline.shift();
+    }
+    console.log(`[Bot] WebSocket em reconexão — vela enfileirada (${filaOffline.length}): ${payload.mult.toFixed(2)}x às ${payload.time}`);
+  }
 }
