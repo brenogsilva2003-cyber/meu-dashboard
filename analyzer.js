@@ -1,9 +1,10 @@
 /**
  * Motor Avançado de Análise Tática e Preditiva - Mentalidade de Trader (Aviator/Spribe)
- * Versão Evolutiva Multi-Horizonte:
- * - Aprendizado contínuo para ENTRADA, ESPERA e CALIBRAÇÃO DE ALVO (roxa e rosa)
+ * Versão Orgânica Evolutiva:
+ * - Senso crítico entre memória de curto prazo e longo prazo
+ * - Simulação de cenários futuros antes da decisão e do alvo
+ * - Memória episódica de similaridade contínua + aprendizado situacional persistente
  * - Relatório e legenda detalhados comparando resultado real vs. alvo recomendado
- * - Memória situacional persistente + equilíbrio entre curto prazo e histórico longo
  */
 
 const fs = require('fs');
@@ -22,6 +23,8 @@ const ESTADO_PADRAO = {
   },
   // Memória por situação: { [assinatura]: { acertos, erros, superacoes, falhasAlvo, esperasUteis, fatorAlvo, ultimaAtualizacao } }
   memoriaSituacoes: {},
+  // Memória episódica orgânica: [{ resumo, multApos, alvoUsado, acertou, superou, regime, azuis10, mediaRoxa18, ts }]
+  episodiosMemoria: [],
   indiceCeticismo: 1.0,
   errosConsecutivos: 0,
   acertosConsecutivos: 0,
@@ -32,7 +35,7 @@ const ESTADO_PADRAO = {
     pesoMemoriaLonga: 1.0,
     fatorAlvoRoxaGlobal: 1.0,
     fatorAlvoRosaGlobal: 1.0,
-    limiarEntradaCautelosa: 47
+    limiarEntradaCautelosa: 46
   },
   estatisticasAlvo: {
     avaliacoes: 0,
@@ -58,11 +61,14 @@ function carregarEstado() {
           parsed.memoriaSituacoes && typeof parsed.memoriaSituacoes === 'object'
             ? parsed.memoriaSituacoes
             : {},
+        episodiosMemoria: Array.isArray(parsed.episodiosMemoria)
+          ? parsed.episodiosMemoria.slice(-220)
+          : [],
         indiceCeticismo: typeof parsed.indiceCeticismo === 'number' ? parsed.indiceCeticismo : 1.0,
         errosConsecutivos: typeof parsed.errosConsecutivos === 'number' ? parsed.errosConsecutivos : 0,
         acertosConsecutivos: typeof parsed.acertosConsecutivos === 'number' ? parsed.acertosConsecutivos : 0,
         esperasConsecutivas: typeof parsed.esperasConsecutivas === 'number' ? parsed.esperasConsecutivas : 0,
-        assinaturasErros: Array.isArray(parsed.assinaturasErros) ? parsed.assinaturasErros.slice(-60) : [],
+        assinaturasErros: Array.isArray(parsed.assinaturasErros) ? parsed.assinaturasErros.slice(-70) : [],
         parametrosAdaptativos: {
           ...ESTADO_PADRAO.parametrosAdaptativos,
           ...(parsed.parametrosAdaptativos || {})
@@ -78,7 +84,7 @@ function carregarEstado() {
   return JSON.parse(JSON.stringify(ESTADO_PADRAO));
 }
 
-function podarMemoriaSituacoes(mapaSituacoes, limite = 150) {
+function podarMemoriaSituacoes(mapaSituacoes, limite = 160) {
   const entradas = Object.entries(mapaSituacoes || {});
   if (entradas.length <= limite) return mapaSituacoes || {};
   entradas.sort((a, b) => (b[1]?.ultimaAtualizacao || 0) - (a[1]?.ultimaAtualizacao || 0));
@@ -92,12 +98,15 @@ function podarMemoriaSituacoes(mapaSituacoes, limite = 150) {
 let ultimoSalvoMs = 0;
 function salvarEstado(estado, forcar = false) {
   const agora = Date.now();
-  if (!forcar && agora - ultimoSalvoMs < 4000) return;
+  if (!forcar && agora - ultimoSalvoMs < 3500) return;
   ultimoSalvoMs = agora;
   try {
     const payload = {
       ...estado,
-      memoriaSituacoes: podarMemoriaSituacoes(estado.memoriaSituacoes, 150)
+      memoriaSituacoes: podarMemoriaSituacoes(estado.memoriaSituacoes, 160),
+      episodiosMemoria: Array.isArray(estado.episodiosMemoria)
+        ? estado.episodiosMemoria.slice(-220)
+        : []
     };
     fs.writeFileSync(CAMINHO_ESTADO, JSON.stringify(payload, null, 2), 'utf8');
   } catch (_) {}
@@ -106,6 +115,7 @@ function salvarEstado(estado, forcar = false) {
 let estadoAprendizado = carregarEstado();
 let desempenhoTeorias = estadoAprendizado.desempenhoTeorias;
 let memoriaSituacoes = estadoAprendizado.memoriaSituacoes;
+let episodiosMemoria = estadoAprendizado.episodiosMemoria;
 let ultimosSinaisEmitidos = [];
 let ultimoContextoEntrada = null;
 let ultimaSituacaoAvaliada = null;
@@ -232,20 +242,100 @@ function registrarResultadoSituacao(assinatura, tipo, acertou, superouAlvo = fal
       sit.acertos++;
       if (superouAlvo) {
         sit.superacoes = (sit.superacoes || 0) + 1;
-        sit.fatorAlvo = clamp(sit.fatorAlvo * 1.04, 0.75, 1.35);
+        sit.fatorAlvo = clamp(sit.fatorAlvo * 1.045, 0.75, 1.38);
       } else {
-        sit.fatorAlvo = clamp(sit.fatorAlvo * 1.01, 0.75, 1.35);
+        sit.fatorAlvo = clamp(sit.fatorAlvo * 1.015, 0.75, 1.38);
       }
     } else {
       sit.erros++;
       if (falhouAlvo) {
         sit.falhasAlvo = (sit.falhasAlvo || 0) + 1;
-        sit.fatorAlvo = clamp(sit.fatorAlvo * 0.93, 0.75, 1.35);
+        sit.fatorAlvo = clamp(sit.fatorAlvo * 0.92, 0.75, 1.38);
       }
     }
   } else if (tipo === 'ESPERA' && acertou) {
     sit.esperasUteis = (sit.esperasUteis || 0) + 1;
   }
+}
+
+function registrarEpisodioOrganico(snapshotContexto, multResultado, alvoUsado, acertou, superou) {
+  if (!snapshotContexto) return;
+  episodiosMemoria.push({
+    assinatura: snapshotContexto.assinatura || '',
+    regime: snapshotContexto.regime || 'FLUXO',
+    azuis10: Number((snapshotContexto.densAzuis10 ?? 0.5).toFixed(2)),
+    mediaRoxa18: Number((snapshotContexto.mediaRoxa18 ?? 2.8).toFixed(2)),
+    volatilidade: Number((snapshotContexto.volatilidadeCurta ?? 0.5).toFixed(2)),
+    multApos: Number(multResultado.toFixed(2)),
+    alvoUsado: Number((alvoUsado || 2.0).toFixed(2)),
+    acertou: Boolean(acertou),
+    superou: Boolean(superou),
+    ts: Date.now()
+  });
+  if (episodiosMemoria.length > 220) {
+    episodiosMemoria = episodiosMemoria.slice(-220);
+  }
+}
+
+function consultarMemoriaEpisodica(stats, assinaturaAtual) {
+  if (!episodiosMemoria.length) {
+    return {
+      amostras: 0,
+      taxaAcertoEpisodios: null,
+      mediaMultApos: null,
+      ajusteScore: 0,
+      resumo: 'sem episódios prévios'
+    };
+  }
+
+  const recentes = episodiosMemoria.slice(-140);
+  let somaPeso = 0;
+  let somaAcerto = 0;
+  let somaMult = 0;
+
+  for (const ep of recentes) {
+    const diffAzul = Math.abs((ep.azuis10 ?? 0.5) - stats.densAzuis10);
+    const diffRoxa = Math.abs((ep.mediaRoxa18 ?? 2.8) - stats.mediaRoxa18) / 3.0;
+    const mesmoRegime = ep.regime === (stats.faseExaustao ? 'EXAUST' : stats.faseRespiro ? 'RESPIRO' : 'FLUXO') ? 0.25 : 0;
+    const mesmaAssinatura = ep.assinatura && ep.assinatura === assinaturaAtual ? 0.35 : 0;
+
+    const similaridade = clamp(1.0 - (diffAzul * 1.1 + diffRoxa * 0.7) + mesmoRegime + mesmaAssinatura, 0, 1);
+    if (similaridade >= 0.52) {
+      somaPeso += similaridade;
+      somaAcerto += (ep.acertou ? 1 : 0) * similaridade;
+      somaMult += (ep.multApos || 1.5) * similaridade;
+    }
+  }
+
+  if (somaPeso < 1.2) {
+    return {
+      amostras: 0,
+      taxaAcertoEpisodios: null,
+      mediaMultApos: null,
+      ajusteScore: 0,
+      resumo: 'poucos episódios parecidos'
+    };
+  }
+
+  const taxaAcertoEpisodios = somaAcerto / somaPeso;
+  const mediaMultApos = somaMult / somaPeso;
+  let ajusteScore = 0;
+
+  if (taxaAcertoEpisodios >= 0.68 && mediaMultApos >= 2.0) {
+    ajusteScore = 7;
+  } else if (taxaAcertoEpisodios <= 0.35 || mediaMultApos < 1.65) {
+    ajusteScore = -8;
+  } else {
+    ajusteScore = Math.round((taxaAcertoEpisodios - 0.5) * 10);
+  }
+
+  return {
+    amostras: Math.round(somaPeso * 2),
+    taxaAcertoEpisodios,
+    mediaMultApos,
+    ajusteScore: clamp(ajusteScore, -10, 9),
+    resumo: `${Math.round(taxaAcertoEpisodios * 100)}% acerto em cenários afins (média pós: ${mediaMultApos.toFixed(2)}x)`
+  };
 }
 
 function avaliarSituacaoAtual(assinaturaAtual) {
@@ -280,7 +370,7 @@ function avaliarSituacaoAtual(assinaturaAtual) {
   }
 
   const ocorrenciasErro = sit.erros || 0;
-  if (ocorrenciasErro >= 4 && (taxaSituacao === null || taxaSituacao < 0.45)) {
+  if (ocorrenciasErro >= 4 && (taxaSituacao === null || taxaSituacao < 0.42)) {
     forcarEspera = true;
   }
 
@@ -293,7 +383,7 @@ function avaliarSituacaoAtual(assinaturaAtual) {
     forcarEspera,
     ocorrenciasErro,
     taxaSituacao,
-    fatorAlvoSituacao: clamp(sit.fatorAlvo || 1.0, 0.75, 1.35),
+    fatorAlvoSituacao: clamp(sit.fatorAlvo || 1.0, 0.75, 1.38),
     resumo
   };
 }
@@ -339,6 +429,171 @@ function formatarRetornoServidor(payload, historyData, teoriaUsada, relatorioTat
     relatorioTatico,
     legenda: relatorioTatico?.legenda || payload.motivo,
     historicoComFeedback: anexarFeedbackAoHistorico(historyData)
+  };
+}
+
+// ====================== SENSO CRÍTICO (CURTO VS LONGO PRAZO) & SIMULAÇÃO ======================
+
+function avaliarSentidoCritico(stats, janela18, memoriaLonga, padrao, episódica, tetos) {
+  // Quanto mais rodadas existem, mais peso orgânico o histórico ganha sem apagar a leitura viva do curto prazo
+  const maturidade = clamp(memoriaLonga.totalVelas / 160, 0.25, 1.0);
+  const pesoLongo = clamp((0.35 + maturidade * 0.45) * parametrosAdaptativos.pesoMemoriaLonga, 0.25, 0.85);
+  const pesoCurto = clamp(1.0 - pesoLongo * 0.55, 0.35, 0.80);
+
+  // Score do curto prazo (-15 a +15)
+  let scoreCurto = 0;
+  if (janela18.tendencia18 === 'melhorando') scoreCurto += 6;
+  else if (janela18.tendencia18 === 'pressionada') scoreCurto -= 7;
+
+  if (janela18.mediaRoxa18 >= 2.95 && janela18.densAzuis18 <= 0.45) scoreCurto += 6;
+  else if (janela18.densAzuis18 >= 0.62 || stats.azuisSeguidas >= 3) scoreCurto -= 7;
+
+  if (stats.faseRespiro) scoreCurto += 4;
+  if (stats.faseExaustao) scoreCurto -= 9;
+
+  // Score do longo prazo (-15 a +15)
+  let scoreLongo = 0;
+  if (memoriaLonga.taxaGlobal2x >= 0.52 && memoriaLonga.mediaGlobalRoxa >= 2.80) scoreLongo += 6;
+  else if (memoriaLonga.taxaGlobal2x < 0.40 || memoriaLonga.mediaGlobalRoxa < 2.40) scoreLongo -= 6;
+
+  if (memoriaLonga.correspondencias >= 2 && memoriaLonga.taxa2xHistorica !== null) {
+    scoreLongo += Math.round((memoriaLonga.taxa2xHistorica - 0.5) * 16);
+  }
+  if (episódica.ajusteScore !== 0) {
+    scoreLongo += Math.round(episódica.ajusteScore * 0.7);
+  }
+
+  const divergencia = Math.abs(scoreCurto - scoreLongo);
+  let horizonteDominante = 'EQUILIBRADO';
+  if (scoreCurto - scoreLongo >= 5) horizonteDominante = 'CURTO_PRAZO';
+  else if (scoreLongo - scoreCurto >= 5) horizonteDominante = 'LONGO_PRAZO';
+  else if (divergencia >= 9) horizonteDominante = 'CONFLITO_HORIZONTES';
+
+  let ajusteCritico = clamp(
+    Math.round(scoreCurto * pesoCurto + scoreLongo * pesoLongo),
+    -14,
+    14
+  );
+
+  // Senso crítico anti-falso-pagamento: se curto prazo parece empolgado mas longo prazo/tetos alertam, modera
+  let alertaCritico = null;
+  if (scoreCurto >= 6 && scoreLongo <= -4) {
+    ajusteCritico -= 4;
+    alertaCritico = 'curto prazo aquecido em mesa historicamente travada — exigindo alvo mais curto';
+  } else if (tetos.trolagemRosaAtiva && scoreCurto > 0) {
+    ajusteCritico -= 3;
+    alertaCritico = 'resistência na faixa 8x–9.99x limita projeção';
+  } else if (horizonteDominante === 'EQUILIBRADO' && (scoreCurto + scoreLongo) >= 6) {
+    ajusteCritico += 2;
+    alertaCritico = 'curto e longo prazo alinhados a favor do fluxo';
+  }
+
+  return {
+    horizonteDominante,
+    pesoCurto: Number(pesoCurto.toFixed(2)),
+    pesoLongo: Number(pesoLongo.toFixed(2)),
+    scoreCurto,
+    scoreLongo,
+    divergencia,
+    ajusteCritico: clamp(ajusteCritico, -15, 15),
+    alertaCritico,
+    resumo: `Crítico (${horizonteDominante} | curto ${scoreCurto >= 0 ? '+' : ''}${scoreCurto} vs longo ${scoreLongo >= 0 ? '+' : ''}${scoreLongo})`
+  };
+}
+
+function simularCenariosFuturos(historyData, stats, janela18, armadilha, tetos, padrao, situacao, sentidoCritico) {
+  const v0 = historyData[0]?.mult ?? 0;
+
+  // Probabilidades base (0 a 100) para 3 cenários da próxima rodada
+  let probContinuidade = 46;
+  let probRetracaoFalsa = 28;
+  let probQuebra = 26;
+
+  if (v0 >= 2.0 && v0 < 10.0) {
+    probContinuidade += 9;
+    probQuebra -= 5;
+  } else if (v0 < 1.40) {
+    probQuebra += 10;
+    probContinuidade -= 7;
+  }
+
+  if (janela18.tendencia18 === 'melhorando') {
+    probContinuidade += 8;
+    probQuebra -= 6;
+  } else if (janela18.tendencia18 === 'pressionada') {
+    probQuebra += 9;
+    probContinuidade -= 7;
+  }
+
+  if (armadilha.armadilhaDetectada || tetos.trolagemRosaAtiva) {
+    probRetracaoFalsa += 14;
+    probQuebra += 6;
+    probContinuidade -= 14;
+  }
+
+  if (stats.faseExaustao || stats.azuisSeguidas >= 3) {
+    probQuebra += 14;
+    probContinuidade -= 11;
+  } else if (stats.faseRespiro) {
+    probContinuidade += 8;
+    probQuebra -= 6;
+  }
+
+  if (padrao.amostras >= 3 && padrao.taxaPagou2x !== null) {
+    const deltaEmpirico = (padrao.taxaPagou2x - 0.5) * 20;
+    probContinuidade += deltaEmpirico;
+    probQuebra -= deltaEmpirico * 0.7;
+  }
+
+  if (situacao.taxaSituacao !== null) {
+    const deltaSit = (situacao.taxaSituacao - 0.5) * 18;
+    probContinuidade += deltaSit;
+    probQuebra -= deltaSit * 0.6;
+  }
+
+  probContinuidade += sentidoCritico.ajusteCritico * 0.8;
+  probQuebra -= sentidoCritico.ajusteCritico * 0.5;
+
+  // Normaliza para somar 100%
+  probContinuidade = Math.max(8, probContinuidade);
+  probRetracaoFalsa = Math.max(8, probRetracaoFalsa);
+  probQuebra = Math.max(8, probQuebra);
+
+  const soma = probContinuidade + probRetracaoFalsa + probQuebra;
+  const pCont = Math.round((probContinuidade / soma) * 100);
+  const pRet = Math.round((probRetracaoFalsa / soma) * 100);
+  const pQuebra = Math.max(0, 100 - pCont - pRet);
+
+  let cenarioProvavel = 'CONTINUIDADE';
+  let ajusteSimulacao = 0;
+  let fatorAlvoSimulacao = 1.0;
+
+  if (pQuebra >= pCont && pQuebra >= pRet) {
+    cenarioProvavel = 'QUEBRA';
+    ajusteSimulacao = -8;
+    fatorAlvoSimulacao = 0.88;
+  } else if (pRet > pCont) {
+    cenarioProvavel = 'RETRAÇÃO_FALSO_PAGAMENTO';
+    ajusteSimulacao = -5;
+    fatorAlvoSimulacao = 0.90;
+  } else {
+    cenarioProvavel = 'CONTINUIDADE';
+    ajusteSimulacao = pCont >= 56 ? 7 : 3;
+    fatorAlvoSimulacao = pCont >= 62 ? 1.05 : 1.0;
+  }
+
+  const resumo = `Cenário mais provável: ${cenarioProvavel} (continuidade ${pCont}% | retração/falso ${pRet}% | quebra ${pQuebra}%)`;
+
+  return {
+    cenarioProvavel,
+    probabilidades: {
+      continuidade: pCont,
+      retracaoFalsoPagamento: pRet,
+      quebra: pQuebra
+    },
+    ajusteSimulacao: clamp(ajusteSimulacao, -10, 9),
+    fatorAlvoSimulacao: clamp(fatorAlvoSimulacao, 0.85, 1.08),
+    resumo
   };
 }
 
@@ -469,7 +724,7 @@ function analisarHistoricoCompleto(historyData, janela18) {
 
   if (totalVelas >= tamPadrao + 12) {
     const atual = historyData.slice(0, tamPadrao).map(v => String(classificarDetalhado(v.mult) || 'roxa'));
-    const limiteVarredura = Math.min(totalVelas - 1, 350);
+    const limiteVarredura = Math.min(totalVelas - 1, 380);
 
     for (let i = tamPadrao; i < limiteVarredura; i++) {
       const candidato = historyData.slice(i, i + tamPadrao).map(v => String(classificarDetalhado(v.mult) || 'roxa'));
@@ -591,7 +846,6 @@ function analisarTetosETrolagem(historyData) {
   };
 }
 
-// Filtro de falso pagamento mais inteligente: evita bloquear entradas cautelosas quando a base é saudável
 function detectarArmadilhasEFalsosPagamentos(historyData, tetos, janela18) {
   const v0 = historyData[0]?.mult ?? 0;
   const v1 = historyData[1]?.mult ?? 0;
@@ -755,7 +1009,7 @@ function buscarPadroesSemelhantes(historyData, tamanhoJanela = 8, minimoSimilari
   let quebrou = 0;
   let pagouRosa = 0;
 
-  const limiteBusca = Math.min(historyData.length - tamanhoJanela - 1, 260);
+  const limiteBusca = Math.min(historyData.length - tamanhoJanela - 1, 280);
 
   for (let i = tamanhoJanela; i < limiteBusca; i++) {
     const fatiaPassada = historyData.slice(i, i + tamanhoJanela);
@@ -810,7 +1064,7 @@ function obterWinRateTeoria(nomeTeoria) {
   return t.acertos / total;
 }
 
-function avaliarEstrategiaRosaVsRoxa(stats, padrao, armadilha, tetos, memoriaLonga, situacao, modoCauteloso = false) {
+function avaliarEstrategiaRosaVsRoxa(stats, padrao, armadilha, tetos, memoriaLonga, situacao, simulacao, modoCauteloso = false) {
   const bloqueioEstruturalRosa =
     stats.ambientePoluido ||
     stats.faseExaustao ||
@@ -855,38 +1109,42 @@ function avaliarEstrategiaRosaVsRoxa(stats, padrao, armadilha, tetos, memoriaLon
   const buscarRosa = !bloqueioEstruturalRosa && scoreRosa >= 70 && sinaisRosa.length >= 2;
 
   const baseRoxa =
-    (tetos.mediaRoxa25 * 0.45) +
-    (stats.mediaRoxa18 * 0.35) +
+    (tetos.mediaRoxa25 * 0.42) +
+    (stats.mediaRoxa18 * 0.38) +
     (memoriaLonga.mediaGlobalRoxa * 0.20);
 
   const multiplicadorAjusteRoxa = clamp(
-    (parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0) * (situacao.fatorAlvoSituacao || 1.0),
+    (parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0) *
+      (situacao.fatorAlvoSituacao || 1.0) *
+      (simulacao.fatorAlvoSimulacao || 1.0),
     0.72,
-    1.35
+    1.38
   );
 
   const reducaoCautela = modoCauteloso ? 0.88 : 1.0;
 
   const tetoRoxaCalibrado = clamp(
     Number((baseRoxa * 1.10 * multiplicadorAjusteRoxa * reducaoCautela).toFixed(2)),
-    1.85,
+    1.80,
     6.50
   );
 
   const pisoRoxaCalibrado = clamp(
-    Number(Math.min(tetoRoxaCalibrado - 0.35, baseRoxa * 0.82 * multiplicadorAjusteRoxa * reducaoCautela).toFixed(2)),
-    1.60,
+    Number(Math.min(tetoRoxaCalibrado - 0.30, baseRoxa * 0.82 * multiplicadorAjusteRoxa * reducaoCautela).toFixed(2)),
+    1.55,
     Math.max(1.75, tetoRoxaCalibrado - 0.20)
   );
 
   const alvoPrincipalRoxa = modoCauteloso
-    ? Math.max(1.75, Number((pisoRoxaCalibrado).toFixed(2)))
-    : Math.max(1.90, Number(((pisoRoxaCalibrado + tetoRoxaCalibrado) / 2).toFixed(2)));
+    ? Math.max(1.70, Number(pisoRoxaCalibrado.toFixed(2)))
+    : Math.max(1.85, Number(((pisoRoxaCalibrado + tetoRoxaCalibrado) / 2).toFixed(2)));
 
   const fatorRosa = clamp(
-    (parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0) * (situacao.fatorAlvoSituacao || 1.0),
+    (parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0) *
+      (situacao.fatorAlvoSituacao || 1.0) *
+      (simulacao.fatorAlvoSimulacao || 1.0),
     0.80,
-    1.35
+    1.38
   );
 
   let alvoRosa = '10.00x ~ 15.00x (parcial 3.00x)';
@@ -974,10 +1232,11 @@ function analisarHistorico(rawHistory) {
   if (historyData.length < 25) {
     const relatorioInicial = {
       statusUltimaAvaliacao: 'COLETA_INICIAL',
-      ajusteAlvo: 'Aguardando 25 rodadas para calibrar alvos e memória situacional.',
+      ajusteAlvo: 'Aguardando 25 rodadas para calibrar alvos, cenários e memória situacional.',
       horizonteCurto: 'Sem base suficiente (< 25 velas).',
       horizonteLongo: `Amostra atual: ${historyData.length}/25 rodadas.`,
-      legenda: 'Modo calibração inicial: coletando histórico para formar memória de curto e longo prazo e definir alvos.'
+      simulacao: 'Aguardando massa inicial para simular cenários.',
+      legenda: 'Modo calibração inicial: coletando histórico para formar memória de curto e longo prazo e simular cenários.'
     };
     const jsonEsperaInicial = {
       acao: 'ESPERA',
@@ -998,7 +1257,7 @@ function analisarHistorico(rawHistory) {
   const deuBomUltimaRodada = ultimaVela.mult >= 2.0;
   const caiuAbaixo150 = ultimaVela.mult < 1.5;
 
-  let reflexaoAtual = 'Analisando fluxo natural, janela de 18 velas e histórico completo...';
+  let reflexaoAtual = 'Analisando fluxo natural, janela de 18 velas, memória episódica e cenários...';
   let statusUltimaAvaliacao = estatisticasAlvo.ultimoStatusAlvo || 'NEUTRO';
   let ajusteAlvoTexto = estatisticasAlvo.ultimoDetalheAlvo || 'Sem ajuste recente de alvo.';
 
@@ -1023,20 +1282,20 @@ function analisarHistorico(rawHistory) {
         parametrosAdaptativos.fatorAlvoRosaGlobal = clamp(
           (parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0) * 1.04,
           0.80,
-          1.35
+          1.38
         );
       } else {
         parametrosAdaptativos.fatorAlvoRoxaGlobal = clamp(
           (parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0) * 1.03,
           0.75,
-          1.35
+          1.38
         );
       }
-      ajusteAlvoTexto = `Saiu ${ultimaVela.mult.toFixed(2)}x e superou o alvo de ${alvoRef.toFixed(2)}x (+3% no fator de alvo).`;
+      ajusteAlvoTexto = `Saiu ${ultimaVela.mult.toFixed(2)}x e superou o alvo de ${alvoRef.toFixed(2)}x (elevando calibração do alvo).`;
     } else if (bateuAlvo) {
       estatisticasAlvo.bateuAlvo = (estatisticasAlvo.bateuAlvo || 0) + 1;
       statusUltimaAvaliacao = 'BATEU_ALVO';
-      ajusteAlvoTexto = `Saiu ${ultimaVela.mult.toFixed(2)}x e cumpriu o alvo de ${alvoRef.toFixed(2)}x (alvo mantido estável).`;
+      ajusteAlvoTexto = `Saiu ${ultimaVela.mult.toFixed(2)}x e cumpriu o alvo de ${alvoRef.toFixed(2)}x (calibração consolidada).`;
     } else {
       estatisticasAlvo.abaixoAlvo = (estatisticasAlvo.abaixoAlvo || 0) + 1;
       statusUltimaAvaliacao = deuBomUltimaRodada ? 'FICOU_ABAIXO_DO_ALVO' : 'FALHOU_ALVO';
@@ -1045,18 +1304,18 @@ function analisarHistorico(rawHistory) {
         parametrosAdaptativos.fatorAlvoRosaGlobal = clamp(
           (parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0) * 0.94,
           0.80,
-          1.35
+          1.38
         );
       } else {
         parametrosAdaptativos.fatorAlvoRoxaGlobal = clamp(
           (parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0) * 0.94,
           0.75,
-          1.35
+          1.38
         );
       }
       ajusteAlvoTexto = deuBomUltimaRodada
-        ? `Pagou ${ultimaVela.mult.toFixed(2)}x mas ficou abaixo do alvo ${alvoRef.toFixed(2)}x (-6% no alvo).`
-        : `Quebrou em ${ultimaVela.mult.toFixed(2)}x antes do alvo ${alvoRef.toFixed(2)}x (-6% no alvo).`;
+        ? `Pagou ${ultimaVela.mult.toFixed(2)}x mas ficou abaixo do alvo ${alvoRef.toFixed(2)}x (reduzindo alvo para não esticar).`
+        : `Quebrou em ${ultimaVela.mult.toFixed(2)}x antes do alvo ${alvoRef.toFixed(2)}x (reduzindo alvo nesse contexto).`;
     }
 
     estatisticasAlvo.ultimoStatusAlvo = statusUltimaAvaliacao;
@@ -1073,7 +1332,17 @@ function analisarHistorico(rawHistory) {
       const bateuAlvoSinal = ultimaVela.mult >= alvoSinal;
       const superouAlvoSinal = ultimaVela.mult >= alvoSinal * 1.35;
 
-      if (deuBomUltimaRodada) {
+      if (ultimoSinal.snapshotContexto) {
+        registrarEpisodioOrganico(
+          ultimoSinal.snapshotContexto,
+          ultimaVela.mult,
+          alvoSinal,
+          bateuAlvoSinal,
+          superouAlvoSinal
+        );
+      }
+
+      if (bateuAlvoSinal || deuBomUltimaRodada) {
         acertosConsecutivos++;
         errosConsecutivos = 0;
         if (desempenhoTeorias[ultimoSinal.teoriaUsada]) {
@@ -1125,7 +1394,7 @@ function analisarHistorico(rawHistory) {
         }
         if (ultimoContextoEntrada) {
           assinaturasErros.push(ultimoContextoEntrada);
-          if (assinaturasErros.length > 60) assinaturasErros.shift();
+          if (assinaturasErros.length > 70) assinaturasErros.shift();
           registrarResultadoSituacao(ultimoContextoEntrada, 'ENTRADA', false, false, true);
         }
         reflexaoAtual = `Autocrítica de Erro: Saiu ${ultimaVela.mult.toFixed(2)}x vs alvo ${alvoSinal.toFixed(2)}x [${errosConsecutivos} erro(s) seguido(s)].`;
@@ -1136,11 +1405,11 @@ function analisarHistorico(rawHistory) {
       if (ultimaSituacaoAvaliada) {
         registrarResultadoSituacao(ultimaSituacaoAvaliada, 'ESPERA', esperaDefendeuBem, false, false);
       }
-      if (deuBomUltimaRodada && esperasConsecutivas >= 4) {
-        indiceCeticismo = Math.max(0.84, indiceCeticismo - 0.05);
+      if (deuBomUltimaRodada && esperasConsecutivas >= 3) {
+        indiceCeticismo = Math.max(0.84, indiceCeticismo - 0.055);
         parametrosAdaptativos.limiarEntradaCautelosa = clamp(
-          (parametrosAdaptativos.limiarEntradaCautelosa || 47) - 1,
-          42,
+          (parametrosAdaptativos.limiarEntradaCautelosa || 46) - 1,
+          41,
           52
         );
         parametrosAdaptativos.sensibilidadeQuebra150 = clamp(
@@ -1151,7 +1420,7 @@ function analisarHistorico(rawHistory) {
       }
       statusUltimaAvaliacao = deuBomUltimaRodada ? 'ESPERA_COM_ALTA' : 'ESPERA_PROTEGEU';
       ajusteAlvoTexto = deuBomUltimaRodada
-        ? `Espera observou ${ultimaVela.mult.toFixed(2)}x (reduzindo rigidez para não perder boas entradas).`
+        ? `Espera observou ${ultimaVela.mult.toFixed(2)}x (ajustando rigidez para não perder boas entradas).`
         : `Espera protegeu em ${ultimaVela.mult.toFixed(2)}x.`;
 
       reflexaoAtual = deuBomUltimaRodada
@@ -1177,6 +1446,7 @@ function analisarHistorico(rawHistory) {
     salvarEstado({
       desempenhoTeorias,
       memoriaSituacoes,
+      episodiosMemoria,
       indiceCeticismo,
       errosConsecutivos,
       acertosConsecutivos,
@@ -1195,13 +1465,35 @@ function analisarHistorico(rawHistory) {
   const padrao = buscarPadroesSemelhantes(historyData, 8, 0.75);
   const assinaturaPrevia = gerarAssinaturaContexto(stats, tetos, false);
   const situacaoPrevia = avaliarSituacaoAtual(assinaturaPrevia);
+  const episodica = consultarMemoriaEpisodica(stats, assinaturaPrevia);
+
+  const sentidoCritico = avaliarSentidoCritico(
+    stats,
+    janela18,
+    memoriaLonga,
+    padrao,
+    episodica,
+    tetos
+  );
+
+  const simulacao = simularCenariosFuturos(
+    historyData,
+    stats,
+    janela18,
+    armadilha,
+    tetos,
+    padrao,
+    situacaoPrevia,
+    sentidoCritico
+  );
 
   const confluenciaCautelosa =
     !armadilha.armadilhaDetectada &&
     !stats.faseExaustao &&
+    simulacao.cenarioProvavel !== 'QUEBRA' &&
     stats.azuisSeguidas <= 2 &&
-    janela18.mediaRoxa18 >= 2.50 &&
-    janela18.densAzuis18 <= 0.58;
+    janela18.mediaRoxa18 >= 2.45 &&
+    janela18.densAzuis18 <= 0.60;
 
   const estrategiaRosa = avaliarEstrategiaRosaVsRoxa(
     stats,
@@ -1210,6 +1502,7 @@ function analisarHistorico(rawHistory) {
     tetos,
     memoriaLonga,
     situacaoPrevia,
+    simulacao,
     confluenciaCautelosa
   );
 
@@ -1284,6 +1577,17 @@ function analisarHistorico(rawHistory) {
       }
     }
 
+    if (episodica.ajusteScore !== 0) {
+      scoreBase += episodica.ajusteScore;
+      motivoTexto += ` Memória episódica (${episodica.resumo}; ${episodica.ajusteScore > 0 ? '+' : ''}${episodica.ajusteScore} pts).`;
+    }
+
+    scoreBase += sentidoCritico.ajusteCritico;
+    motivoTexto += ` ${sentidoCritico.resumo} (${sentidoCritico.ajusteCritico > 0 ? '+' : ''}${sentidoCritico.ajusteCritico} pts).`;
+
+    scoreBase += simulacao.ajusteSimulacao;
+    motivoTexto += ` ${simulacao.resumo} (${simulacao.ajusteSimulacao > 0 ? '+' : ''}${simulacao.ajusteSimulacao} pts).`;
+
     scoreBase += preConfirmacao.ajuste;
     if (preConfirmacao.preConfirmada) {
       motivoTexto += ` Pré-confirmado (${preConfirmacao.resumo}; ${preConfirmacao.ajuste > 0 ? '+' : ''}${preConfirmacao.ajuste} pts).`;
@@ -1318,7 +1622,7 @@ function analisarHistorico(rawHistory) {
     scoreBase = scoreBase * teoriaEscolhida.bonus / clamp(indiceCeticismo, 0.84, 1.30);
     confiancaNumerica = clamp(Math.round(scoreBase), 25, 96);
 
-    const limiarCautela = parametrosAdaptativos.limiarEntradaCautelosa || 47;
+    const limiarCautela = parametrosAdaptativos.limiarEntradaCautelosa || 46;
 
     if (confiancaNumerica < limiarCautela) {
       acaoDecidida = 'ESPERA';
@@ -1327,14 +1631,14 @@ function analisarHistorico(rawHistory) {
       alvoTexto = 'N/A';
       alvoNumericoAtual = null;
       nivelCeticismoStr = 'alto';
-    } else if (confiancaNumerica < 64) {
+    } else if (confiancaNumerica < 64 || simulacao.cenarioProvavel !== 'CONTINUIDADE') {
       nivelCeticismoStr = 'moderado';
-      const alvoCurto = Math.max(1.75, Number((alvoNumericoAtual * 0.92).toFixed(2)));
+      const alvoCurto = Math.max(1.72, Number((alvoNumericoAtual * 0.90).toFixed(2)));
       alvoNumericoAtual = alvoCurto;
       if (!estrategiaRosa.buscarRosa) {
         alvoTexto = `${alvoCurto.toFixed(2)}x (alvo cauteloso / proteção de banca)`;
       }
-      sinalTexto = `Entrada cautelosa (${estrategiaRosa.buscarRosa ? 'ROSA' : 'ROXA'}) — alvo curto e gestão ativa.`;
+      sinalTexto = `Entrada cautelosa (${estrategiaRosa.buscarRosa ? 'ROSA' : 'ROXA'}) — ${simulacao.resumo}.`;
     } else {
       nivelCeticismoStr = 'baixo';
       if (preConfirmacao.preConfirmada && !estrategiaRosa.buscarRosa) {
@@ -1342,6 +1646,14 @@ function analisarHistorico(rawHistory) {
       }
     }
   }
+
+  const snapshotAtual = {
+    assinatura: assinaturaAtual,
+    regime: stats.faseExaustao ? 'EXAUST' : stats.faseRespiro ? 'RESPIRO' : 'FLUXO',
+    densAzuis10: stats.densAzuis10,
+    mediaRoxa18: janela18.mediaRoxa18,
+    volatilidadeCurta: stats.volatilidadeCurta
+  };
 
   if (novaVelaChegou) {
     ultimaSituacaoAvaliada = assinaturaAtual;
@@ -1362,6 +1674,7 @@ function analisarHistorico(rawHistory) {
       tipoAcao: acaoDecidida,
       teoriaUsada: teoriaUtilizada,
       alvoNumerico: alvoNumericoAtual,
+      snapshotContexto: snapshotAtual,
       timestamp: Date.now()
     });
     if (ultimosSinaisEmitidos.length > 50) {
@@ -1369,19 +1682,22 @@ function analisarHistorico(rawHistory) {
     }
   }
 
-  const horizonteCurto = `18v: média roxa ${janela18.mediaRoxa18.toFixed(2)}x, média azul ${janela18.mediaAzul18.toFixed(2)}x, azuis ${(janela18.densAzuis18 * 100).toFixed(0)}%, tendência ${janela18.tendencia18}.`;
-  const horizonteLongo = `Histórico (${memoriaLonga.totalVelas} velas): 2x global ${(memoriaLonga.taxaGlobal2x * 100).toFixed(0)}%, roxa média ${memoriaLonga.mediaGlobalRoxa.toFixed(2)}x | Alvos avaliados: ${estatisticasAlvo.avaliacoes} (${estatisticasAlvo.bateuAlvo} batidos, ${estatisticasAlvo.superouAlvo} superados).`;
-  const legenda = `${statusUltimaAvaliacao} | ${ajusteAlvoTexto} | Curto prazo: ${horizonteCurto} | Longo prazo: ${horizonteLongo}`;
+  const horizonteCurto = `18v: média roxa ${janela18.mediaRoxa18.toFixed(2)}x, média azul ${janela18.mediaAzul18.toFixed(2)}x, azuis ${(janela18.densAzuis18 * 100).toFixed(0)}%, tendência ${janela18.tendencia18} (peso ${sentidoCritico.pesoCurto}).`;
+  const horizonteLongo = `Histórico (${memoriaLonga.totalVelas} velas, peso ${sentidoCritico.pesoLongo}): 2x global ${(memoriaLonga.taxaGlobal2x * 100).toFixed(0)}%, roxa média ${memoriaLonga.mediaGlobalRoxa.toFixed(2)}x | Alvos: ${estatisticasAlvo.avaliacoes} (${estatisticasAlvo.bateuAlvo} batidos, ${estatisticasAlvo.superouAlvo} superados).`;
+  const legenda = `${statusUltimaAvaliacao} | ${ajusteAlvoTexto} | ${simulacao.resumo} | Curto: ${horizonteCurto} | Longo: ${horizonteLongo}`;
 
   const relatorioTatico = {
     statusUltimaAvaliacao,
     ajusteAlvo: ajusteAlvoTexto,
     horizonteCurto,
     horizonteLongo,
+    sentidoCritico,
+    simulacao,
     fatoresAlvo: {
       fatorRoxaGlobal: Number((parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0).toFixed(2)),
       fatorRosaGlobal: Number((parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0).toFixed(2)),
       fatorSituacaoAtual: Number((situacao.fatorAlvoSituacao || 1.0).toFixed(2)),
+      fatorSimulacao: Number((simulacao.fatorAlvoSimulacao || 1.0).toFixed(2)),
       alvoNumericoSugerido: alvoNumericoAtual
     },
     legenda
