@@ -1,6 +1,6 @@
 /**
  * Motor Avançado de Análise Tática e Preditiva - Mentalidade de Trader (Aviator/Spribe)
- * Versão Orgânica Evolutiva + Rastreamento Visual por Tipo de Recomendação no Histórico
+ * Versão Orgânica Evolutiva + Inteligência Segmentada por Modalidade (Cautelosa [C] vs Tática [T])
  */
 
 const fs = require('fs');
@@ -16,6 +16,24 @@ const ESTADO_PADRAO = {
     gatilhoRosaEstrutural: { acertos: 5, erros: 2, superacoes: 0, peso: 1.0 },
     surfeTetoDinamico: { acertos: 5, erros: 2, superacoes: 0, peso: 1.0 },
     entradaCautelosaTatica: { acertos: 5, erros: 2, superacoes: 0, peso: 1.0 }
+  },
+  desempenhoModalidades: {
+    cautelosa: {
+      acertos: 4,
+      erros: 2,
+      superacoes: 0,
+      errosSeguidos: 0,
+      acertosSeguidos: 0,
+      fatorAlvo: 1.0
+    },
+    tatica: {
+      acertos: 5,
+      erros: 2,
+      superacoes: 0,
+      errosSeguidos: 0,
+      acertosSeguidos: 0,
+      fatorAlvo: 1.0
+    }
   },
   memoriaSituacoes: {},
   episodiosMemoria: [],
@@ -50,6 +68,16 @@ function carregarEstado() {
         desempenhoTeorias: {
           ...ESTADO_PADRAO.desempenhoTeorias,
           ...(parsed.desempenhoTeorias || {})
+        },
+        desempenhoModalidades: {
+          cautelosa: {
+            ...ESTADO_PADRAO.desempenhoModalidades.cautelosa,
+            ...(parsed.desempenhoModalidades?.cautelosa || {})
+          },
+          tatica: {
+            ...ESTADO_PADRAO.desempenhoModalidades.tatica,
+            ...(parsed.desempenhoModalidades?.tatica || {})
+          }
         },
         memoriaSituacoes:
           parsed.memoriaSituacoes && typeof parsed.memoriaSituacoes === 'object'
@@ -108,6 +136,7 @@ function salvarEstado(estado, forcar = false) {
 
 let estadoAprendizado = carregarEstado();
 let desempenhoTeorias = estadoAprendizado.desempenhoTeorias;
+let desempenhoModalidades = estadoAprendizado.desempenhoModalidades;
 let memoriaSituacoes = estadoAprendizado.memoriaSituacoes;
 let episodiosMemoria = estadoAprendizado.episodiosMemoria;
 let ultimosSinaisEmitidos = [];
@@ -127,7 +156,7 @@ let mapaFeedbackVelas = {};
 let ultimaChaveAnalisada = null;
 let entradaPendenteAvaliacao = null;
 
-// ====================== HELPERS DE CLASSIFICAÇÃO & ESTATÍSTICA ======================
+// ====================== HELPERS DE CLASSIFICAÇÃO, MODALIDADES & ESTATÍSTICA ======================
 
 function chaveDaVela(item) {
   if (!item) return '';
@@ -201,6 +230,85 @@ function extrairAlvoNumerico(textoAlvo, isRosa = false) {
   return isRosa ? 10.0 : 2.0;
 }
 
+function chaveModalidade(tipoRecomendacao) {
+  return tipoRecomendacao === 'CAUTELOSA' ? 'cautelosa' : 'tatica';
+}
+
+function atualizarModalidade(tipoRecomendacao, acertou, superouAlvo) {
+  const chave = chaveModalidade(tipoRecomendacao);
+  const mod = desempenhoModalidades[chave];
+  if (!mod) return null;
+
+  if (acertou) {
+    mod.acertos = (mod.acertos || 0) + 1;
+    mod.acertosSeguidos = (mod.acertosSeguidos || 0) + 1;
+    mod.errosSeguidos = 0;
+    if (superouAlvo) {
+      mod.superacoes = (mod.superacoes || 0) + 1;
+      mod.fatorAlvo = clamp((mod.fatorAlvo || 1.0) * 1.035, 0.75, 1.35);
+    } else {
+      mod.fatorAlvo = clamp((mod.fatorAlvo || 1.0) * 1.01, 0.75, 1.35);
+    }
+  } else {
+    mod.erros = (mod.erros || 0) + 1;
+    mod.errosSeguidos = (mod.errosSeguidos || 0) + 1;
+    mod.acertosSeguidos = 0;
+    mod.fatorAlvo = clamp((mod.fatorAlvo || 1.0) * 0.94, 0.75, 1.35);
+  }
+
+  return { chave, ...mod };
+}
+
+function avaliarInteligenciaModalidades() {
+  const c = desempenhoModalidades.cautelosa || ESTADO_PADRAO.desempenhoModalidades.cautelosa;
+  const t = desempenhoModalidades.tatica || ESTADO_PADRAO.desempenhoModalidades.tatica;
+
+  const totalC = (c.acertos || 0) + (c.erros || 0);
+  const totalT = (t.acertos || 0) + (t.erros || 0);
+
+  const wrC = totalC >= 3 ? c.acertos / totalC : 0.55;
+  const wrT = totalT >= 3 ? t.acertos / totalT : 0.55;
+
+  let ajusteScoreCautelosa = 0;
+  let ajusteScoreTatica = 0;
+  let forcarModoCauteloso = false;
+  let penalizarCautelosa = false;
+
+  if (totalT >= 3) {
+    if (wrT >= 0.68 && (t.errosSeguidos || 0) === 0) {
+      ajusteScoreTatica += 5;
+    } else if (wrT < 0.45 || (t.errosSeguidos || 0) >= 2) {
+      ajusteScoreTatica -= 6;
+      if ((t.errosSeguidos || 0) >= 2 && wrC >= wrT) {
+        forcarModoCauteloso = true;
+      }
+    }
+  }
+
+  if (totalC >= 3) {
+    if (wrC >= 0.68 && (c.errosSeguidos || 0) === 0) {
+      ajusteScoreCautelosa += 4;
+    } else if (wrC < 0.45 || (c.errosSeguidos || 0) >= 2) {
+      ajusteScoreCautelosa -= 6;
+      penalizarCautelosa = true;
+    }
+  }
+
+  const resumo = `Selos [C]: ${Math.round(wrC * 100)}% (${c.acertos}A/${c.erros}E, alvo x${(c.fatorAlvo || 1).toFixed(2)}) | [T]: ${Math.round(wrT * 100)}% (${t.acertos}A/${t.erros}E, alvo x${(t.fatorAlvo || 1).toFixed(2)})`;
+
+  return {
+    wrC,
+    wrT,
+    fatorAlvoCautelosa: clamp(c.fatorAlvo || 1.0, 0.75, 1.35),
+    fatorAlvoTatica: clamp(t.fatorAlvo || 1.0, 0.75, 1.35),
+    ajusteScoreCautelosa: clamp(ajusteScoreCautelosa, -10, 8),
+    ajusteScoreTatica: clamp(ajusteScoreTatica, -10, 8),
+    forcarModoCauteloso,
+    penalizarCautelosa,
+    resumo
+  };
+}
+
 function gerarAssinaturaContexto(stats, tetos, buscarRosa) {
   const bAzuis18 = Math.round(stats.densAzuis18 * 10);
   const bRoxa18 = Math.round(clamp(stats.mediaRoxa18, 2, 8));
@@ -253,11 +361,12 @@ function registrarResultadoSituacao(assinatura, tipo, acertou, superouAlvo = fal
   }
 }
 
-function registrarEpisodioOrganico(snapshotContexto, multResultado, alvoUsado, acertou, superou) {
+function registrarEpisodioOrganico(snapshotContexto, multResultado, alvoUsado, acertou, superou, tipoRecomendacao = 'OPORTUNIDADE_ROXA') {
   if (!snapshotContexto) return;
   episodiosMemoria.push({
     assinatura: snapshotContexto.assinatura || '',
     regime: snapshotContexto.regime || 'FLUXO',
+    tipoRecomendacao,
     azuis10: Number((snapshotContexto.densAzuis10 ?? 0.5).toFixed(2)),
     mediaRoxa18: Number((snapshotContexto.mediaRoxa18 ?? 2.8).toFixed(2)),
     volatilidade: Number((snapshotContexto.volatilidadeCurta ?? 0.5).toFixed(2)),
@@ -1092,12 +1201,23 @@ function obterWinRateTeoria(nomeTeoria) {
   return t.acertos / total;
 }
 
-function avaliarEstrategiaRosaVsRoxa(stats, padrao, armadilha, tetos, memoriaLonga, situacao, simulacao, modoCauteloso = false) {
+function avaliarEstrategiaRosaVsRoxa(
+  stats,
+  padrao,
+  armadilha,
+  tetos,
+  memoriaLonga,
+  situacao,
+  simulacao,
+  inteligenciaModalidades,
+  modoCauteloso = false
+) {
   const bloqueioEstruturalRosa =
     stats.ambientePoluido ||
     stats.faseExaustao ||
     armadilha.armadilhaDetectada ||
-    tetos.trolagemRosaAtiva;
+    tetos.trolagemRosaAtiva ||
+    inteligenciaModalidades.forcarModoCauteloso;
 
   let scoreRosa = 0;
   const sinaisRosa = [];
@@ -1141,10 +1261,15 @@ function avaliarEstrategiaRosaVsRoxa(stats, padrao, armadilha, tetos, memoriaLon
     (stats.mediaRoxa18 * 0.38) +
     (memoriaLonga.mediaGlobalRoxa * 0.20);
 
+  const fatorModalidadeRoxa = modoCauteloso
+    ? (inteligenciaModalidades.fatorAlvoCautelosa || 1.0)
+    : (inteligenciaModalidades.fatorAlvoTatica || 1.0);
+
   const multiplicadorAjusteRoxa = clamp(
     (parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0) *
       (situacao.fatorAlvoSituacao || 1.0) *
-      (simulacao.fatorAlvoSimulacao || 1.0),
+      (simulacao.fatorAlvoSimulacao || 1.0) *
+      fatorModalidadeRoxa,
     0.72,
     1.38
   );
@@ -1170,7 +1295,8 @@ function avaliarEstrategiaRosaVsRoxa(stats, padrao, armadilha, tetos, memoriaLon
   const fatorRosa = clamp(
     (parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0) *
       (situacao.fatorAlvoSituacao || 1.0) *
-      (simulacao.fatorAlvoSimulacao || 1.0),
+      (simulacao.fatorAlvoSimulacao || 1.0) *
+      (inteligenciaModalidades.fatorAlvoTatica || 1.0),
     0.80,
     1.38
   );
@@ -1305,7 +1431,10 @@ function analisarHistorico(rawHistory) {
     };
     entradaPendenteAvaliacao = null;
 
+    atualizarModalidade(pendente.tipoRecomendacao, bateuAlvo, superouComFolga);
     estatisticasAlvo.avaliacoes = (estatisticasAlvo.avaliacoes || 0) + 1;
+
+    const siglaSelo = pendente.tipoRecomendacao === 'CAUTELOSA' ? '[C]' : '[T]';
 
     if (bateuAlvo && superouComFolga) {
       estatisticasAlvo.superouAlvo = (estatisticasAlvo.superouAlvo || 0) + 1;
@@ -1325,11 +1454,11 @@ function analisarHistorico(rawHistory) {
           1.38
         );
       }
-      ajusteAlvoTexto = `Saiu ${ultimaVela.mult.toFixed(2)}x e superou o alvo de ${alvoRef.toFixed(2)}x (elevando calibração do alvo).`;
+      ajusteAlvoTexto = `${siglaSelo} Saiu ${ultimaVela.mult.toFixed(2)}x e superou o alvo de ${alvoRef.toFixed(2)}x (elevando calibração do selo e alvo).`;
     } else if (bateuAlvo) {
       estatisticasAlvo.bateuAlvo = (estatisticasAlvo.bateuAlvo || 0) + 1;
       statusUltimaAvaliacao = 'BATEU_ALVO';
-      ajusteAlvoTexto = `Saiu ${ultimaVela.mult.toFixed(2)}x e cumpriu o alvo de ${alvoRef.toFixed(2)}x (calibração consolidada).`;
+      ajusteAlvoTexto = `${siglaSelo} Saiu ${ultimaVela.mult.toFixed(2)}x e cumpriu o alvo de ${alvoRef.toFixed(2)}x (calibração consolidada).`;
     } else {
       estatisticasAlvo.abaixoAlvo = (estatisticasAlvo.abaixoAlvo || 0) + 1;
       statusUltimaAvaliacao = deuBomUltimaRodada ? 'FICOU_ABAIXO_DO_ALVO' : 'FALHOU_ALVO';
@@ -1348,8 +1477,8 @@ function analisarHistorico(rawHistory) {
         );
       }
       ajusteAlvoTexto = deuBomUltimaRodada
-        ? `Pagou ${ultimaVela.mult.toFixed(2)}x mas ficou abaixo do alvo ${alvoRef.toFixed(2)}x (reduzindo alvo para não esticar).`
-        : `Quebrou em ${ultimaVela.mult.toFixed(2)}x antes do alvo ${alvoRef.toFixed(2)}x (reduzindo alvo nesse contexto).`;
+        ? `${siglaSelo} Pagou ${ultimaVela.mult.toFixed(2)}x mas ficou abaixo do alvo ${alvoRef.toFixed(2)}x (ajustando alvo do selo).`
+        : `${siglaSelo} Quebrou em ${ultimaVela.mult.toFixed(2)}x antes do alvo ${alvoRef.toFixed(2)}x (reduzindo alvo do selo).`;
     }
 
     estatisticasAlvo.ultimoStatusAlvo = statusUltimaAvaliacao;
@@ -1365,6 +1494,7 @@ function analisarHistorico(rawHistory) {
       const alvoSinal = ultimoSinal.alvoNumerico || 2.0;
       const bateuAlvoSinal = ultimaVela.mult >= alvoSinal;
       const superouAlvoSinal = ultimaVela.mult >= alvoSinal * 1.35;
+      const siglaSinal = ultimoSinal.tipoRecomendacao === 'CAUTELOSA' ? '[C]' : '[T]';
 
       if (ultimoSinal.snapshotContexto) {
         registrarEpisodioOrganico(
@@ -1372,7 +1502,8 @@ function analisarHistorico(rawHistory) {
           ultimaVela.mult,
           alvoSinal,
           bateuAlvoSinal,
-          superouAlvoSinal
+          superouAlvoSinal,
+          ultimoSinal.tipoRecomendacao
         );
       }
 
@@ -1406,8 +1537,8 @@ function analisarHistorico(rawHistory) {
           1.35
         );
         reflexaoAtual = bateuAlvoSinal
-          ? `Autocrítica Positiva: ${ultimaVela.mult.toFixed(2)}x atingiu alvo ${alvoSinal.toFixed(2)}x [${acertosConsecutivos} acerto(s)].`
-          : `Autocrítica Parcial: ${ultimaVela.mult.toFixed(2)}x >= 2.00x, mas abaixo do alvo ${alvoSinal.toFixed(2)}x.`;
+          ? `Autocrítica Positiva ${siglaSinal}: ${ultimaVela.mult.toFixed(2)}x atingiu alvo ${alvoSinal.toFixed(2)}x [${acertosConsecutivos} acerto(s)].`
+          : `Autocrítica Parcial ${siglaSinal}: ${ultimaVela.mult.toFixed(2)}x >= 2.00x, mas abaixo do alvo ${alvoSinal.toFixed(2)}x.`;
       } else {
         errosConsecutivos++;
         acertosConsecutivos = 0;
@@ -1431,7 +1562,7 @@ function analisarHistorico(rawHistory) {
           if (assinaturasErros.length > 70) assinaturasErros.shift();
           registrarResultadoSituacao(ultimoContextoEntrada, 'ENTRADA', false, false, true);
         }
-        reflexaoAtual = `Autocrítica de Erro: Saiu ${ultimaVela.mult.toFixed(2)}x vs alvo ${alvoSinal.toFixed(2)}x [${errosConsecutivos} erro(s) seguido(s)].`;
+        reflexaoAtual = `Autocrítica de Erro ${siglaSinal}: Saiu ${ultimaVela.mult.toFixed(2)}x vs alvo ${alvoSinal.toFixed(2)}x [${errosConsecutivos} erro(s) seguido(s)].`;
       }
     } else {
       esperasConsecutivas++;
@@ -1479,6 +1610,7 @@ function analisarHistorico(rawHistory) {
 
     salvarEstado({
       desempenhoTeorias,
+      desempenhoModalidades,
       memoriaSituacoes,
       episodiosMemoria,
       indiceCeticismo,
@@ -1500,6 +1632,7 @@ function analisarHistorico(rawHistory) {
   const assinaturaPrevia = gerarAssinaturaContexto(stats, tetos, false);
   const situacaoPrevia = avaliarSituacaoAtual(assinaturaPrevia);
   const episodica = consultarMemoriaEpisodica(stats, assinaturaPrevia);
+  const inteligenciaModalidades = avaliarInteligenciaModalidades();
 
   const sentidoCritico = avaliarSentidoCritico(
     stats,
@@ -1537,6 +1670,7 @@ function analisarHistorico(rawHistory) {
     memoriaLonga,
     situacaoPrevia,
     simulacao,
+    inteligenciaModalidades,
     confluenciaCautelosa
   );
 
@@ -1612,6 +1746,14 @@ function analisarHistorico(rawHistory) {
     if (stats.mesaSaudavel) scoreBase += 6;
     if (ultimaVela.mult >= 2.0 && ultimaVela.mult < 8.0) scoreBase += 5;
 
+    if (estrategiaRosa.buscarRosa) {
+      scoreBase += inteligenciaModalidades.ajusteScoreTatica;
+    } else if (inteligenciaModalidades.forcarModoCauteloso) {
+      scoreBase += inteligenciaModalidades.ajusteScoreCautelosa;
+    } else {
+      scoreBase += inteligenciaModalidades.ajusteScoreTatica;
+    }
+
     if (situacao.ajusteScore !== 0) {
       scoreBase += situacao.ajusteScore;
       if (situacao.resumo) {
@@ -1664,7 +1806,16 @@ function analisarHistorico(rawHistory) {
     scoreBase = scoreBase * teoriaEscolhida.bonus / clamp(indiceCeticismo, 0.84, 1.30);
     confiancaNumerica = clamp(Math.round(scoreBase), 25, 96);
 
-    const limiarCautela = parametrosAdaptativos.limiarEntradaCautelosa || 46;
+    const limiarCautela = clamp(
+      (parametrosAdaptativos.limiarEntradaCautelosa || 46) + (inteligenciaModalidades.penalizarCautelosa ? 4 : 0),
+      41,
+      56
+    );
+
+    const exigeCautelaPorModalidade =
+      !estrategiaRosa.buscarRosa &&
+      inteligenciaModalidades.forcarModoCauteloso &&
+      !inteligenciaModalidades.penalizarCautelosa;
 
     if (confiancaNumerica < limiarCautela) {
       acaoDecidida = 'ESPERA';
@@ -1675,16 +1826,24 @@ function analisarHistorico(rawHistory) {
       alvoTexto = 'N/A';
       alvoNumericoAtual = null;
       nivelCeticismoStr = 'alto';
-    } else if (confiancaNumerica < 64 || simulacao.cenarioProvavel !== 'CONTINUIDADE') {
+    } else if (
+      confiancaNumerica < 64 ||
+      simulacao.cenarioProvavel !== 'CONTINUIDADE' ||
+      exigeCautelaPorModalidade
+    ) {
       nivelCeticismoStr = 'moderado';
       tipoRecomendacao = 'CAUTELOSA';
       rotuloRecomendacao = 'Entrada cautelosa';
-      const alvoCurto = Math.max(1.72, Number((alvoNumericoAtual * 0.90).toFixed(2)));
+      const alvoCurto = Math.max(
+        1.72,
+        Number((alvoNumericoAtual * 0.90 * (inteligenciaModalidades.fatorAlvoCautelosa || 1.0)).toFixed(2))
+      );
       alvoNumericoAtual = alvoCurto;
       if (!estrategiaRosa.buscarRosa) {
         alvoTexto = `${alvoCurto.toFixed(2)}x (alvo cauteloso / proteção de banca)`;
       }
-      sinalTexto = `Entrada cautelosa (${estrategiaRosa.buscarRosa ? 'ROSA' : 'ROXA'}) — ${simulacao.resumo}.`;
+      const sufixoSelo = exigeCautelaPorModalidade ? ' | selo [T] em ajuste, priorizando [C]' : '';
+      sinalTexto = `Entrada cautelosa (${estrategiaRosa.buscarRosa ? 'ROSA' : 'ROXA'}) — ${simulacao.resumo}${sufixoSelo}.`;
     } else {
       nivelCeticismoStr = 'baixo';
       if (preConfirmacao.preConfirmada && !estrategiaRosa.buscarRosa) {
@@ -1725,6 +1884,7 @@ function analisarHistorico(rawHistory) {
 
     ultimosSinaisEmitidos.push({
       tipoAcao: acaoDecidida,
+      tipoRecomendacao,
       teoriaUsada: teoriaUtilizada,
       alvoNumerico: alvoNumericoAtual,
       snapshotContexto: snapshotAtual,
@@ -1737,7 +1897,7 @@ function analisarHistorico(rawHistory) {
 
   const horizonteCurto = `18v: média roxa ${janela18.mediaRoxa18.toFixed(2)}x, média azul ${janela18.mediaAzul18.toFixed(2)}x, azuis ${(janela18.densAzuis18 * 100).toFixed(0)}%, tendência ${janela18.tendencia18} (peso ${sentidoCritico.pesoCurto}).`;
   const horizonteLongo = `Histórico (${memoriaLonga.totalVelas} velas, peso ${sentidoCritico.pesoLongo}): 2x global ${(memoriaLonga.taxaGlobal2x * 100).toFixed(0)}%, roxa média ${memoriaLonga.mediaGlobalRoxa.toFixed(2)}x | Alvos: ${estatisticasAlvo.avaliacoes} (${estatisticasAlvo.bateuAlvo} batidos, ${estatisticasAlvo.superouAlvo} superados).`;
-  const legenda = `${statusUltimaAvaliacao} | ${ajusteAlvoTexto} | ${simulacao.resumo} | Curto: ${horizonteCurto} | Longo: ${horizonteLongo}`;
+  const legenda = `${statusUltimaAvaliacao} | ${ajusteAlvoTexto} | ${inteligenciaModalidades.resumo} | ${simulacao.resumo} | Curto: ${horizonteCurto} | Longo: ${horizonteLongo}`;
 
   const relatorioTatico = {
     statusUltimaAvaliacao,
@@ -1746,11 +1906,14 @@ function analisarHistorico(rawHistory) {
     horizonteLongo,
     sentidoCritico,
     simulacao,
+    inteligenciaModalidades,
     tipoRecomendacao,
     rotuloRecomendacao,
     fatoresAlvo: {
       fatorRoxaGlobal: Number((parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0).toFixed(2)),
       fatorRosaGlobal: Number((parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0).toFixed(2)),
+      fatorCautelosa: Number((inteligenciaModalidades.fatorAlvoCautelosa || 1.0).toFixed(2)),
+      fatorTatica: Number((inteligenciaModalidades.fatorAlvoTatica || 1.0).toFixed(2)),
       fatorSituacaoAtual: Number((situacao.fatorAlvoSituacao || 1.0).toFixed(2)),
       fatorSimulacao: Number((simulacao.fatorAlvoSimulacao || 1.0).toFixed(2)),
       alvoNumericoSugerido: alvoNumericoAtual
