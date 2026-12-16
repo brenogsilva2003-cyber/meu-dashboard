@@ -230,6 +230,66 @@ body {
   margin-bottom: 15px;
 }
 
+/* LEGENDA DE FEEDBACK POR TIPO DE RECOMENDAÇÃO */
+.historico-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 15px;
+}
+
+.historico-header-row .section-title {
+  margin-bottom: 0;
+}
+
+.feedback-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 0.75rem;
+  color: #94a3b8;
+  background-color: #161b26;
+  border: 1px solid #232a3b;
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+
+.feedback-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sample-box {
+  width: 14px;
+  height: 12px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.sample-box.solido-acerto {
+  border: 2px solid #22c55e;
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.sample-box.tracejado-acerto {
+  border: 2px dashed #22c55e;
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.sample-box.solido-erro {
+  border: 2px solid #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.sample-box.tracejado-erro {
+  border: 2px dashed #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+}
+
 /* GRID DAS RODADAS */
 .grid-rodadas {
   display: flex;
@@ -263,6 +323,46 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.badge-tipo-rec {
+  position: absolute;
+  top: -8px;
+  right: -5px;
+  border-radius: 6px;
+  padding: 0 4px;
+  height: 16px;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.badge-tipo-rec.cautelosa-acerto {
+  background-color: #22c55e;
+  color: #052e16;
+  border: 1px solid #86efac;
+}
+
+.badge-tipo-rec.cautelosa-erro {
+  background-color: #ef4444;
+  color: #ffffff;
+  border: 1px solid #fca5a5;
+}
+
+.badge-tipo-rec.roxa-tatica-acerto {
+  background-color: #0f172a;
+  color: #4ade80;
+  border: 1px solid #22c55e;
+}
+
+.badge-tipo-rec.roxa-tatica-erro {
+  background-color: #0f172a;
+  color: #f87171;
+  border: 1px solid #ef4444;
 }
 
 .vela-item.hot .badge-casa, .vela-item.rosa .badge-casa {

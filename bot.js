@@ -1,4 +1,4 @@
-// bot.js - Monitoramento de https://mapadasvelas.com/history?game=1 via Puppeteer + WebSocket
+// bot.js - Monitoramento de fonte única via Puppeteer + WebSocket
 const puppeteer = require('puppeteer-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 puppeteer.use(StealthPlugin());
@@ -18,17 +18,17 @@ const INTERVALO_POLLING_MS = 500;
 const LIMIAR_ESTABILIDADE = 2;
 const JANELA_ANTI_DUPLICATA_MS = 10000;
 const INTERVALO_RELOAD_MS = 60 * 60 * 1000; // Recicla a cada 60 min para estabilidade de memória
-const TEMPO_MAX_SEM_VELA_MS = 90000; // Só recarrega se ficar 90s sem novas velas
+const TEMPO_MAX_SEM_VELA_MS = 90000;      // Só recarrega se ficar 90s sem novas velas
 const COOLDOWN_LOGIN_MS = 20000;
 
-let ws;
-let pingInterval;
+let ws = null;
+let pingInterval = null;
 let reconectarTimer = null;
-let filaOffline = [];
+const filaOffline = [];
 
 let baselineCapturado = false;
-let chavesEnviadasSet = new Set();
-let chavesEnviadasOrdem = [];
+const chavesEnviadasSet = new Set();
+const chavesEnviadasOrdem = [];
 
 let chaveCandidata = null;
 let contadorEstabilidade = 0;
@@ -40,8 +40,24 @@ let tempoUltimaVelaDetectada = Date.now();
 let ultimoTentativaLoginMs = 0;
 let lendoCiclo = false;
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function formatarHorarioAtual() {
   return new Date().toTimeString().split(' ')[0];
+}
+
+function normalizarHorario(horaBruta) {
+  if (!horaBruta) return null;
+  const partes = horaBruta.split(':');
+  if (partes.length === 2) {
+    return `${partes[0].padStart(2, '0')}:${partes[1].padStart(2, '0')}:00`;
+  }
+  if (partes.length === 3) {
+    return `${partes[0].padStart(2, '0')}:${partes[1].padStart(2, '0')}:${partes[2].padStart(2, '0')}`;
+  }
+  return null;
 }
 
 function registrarChaveEnviada(chave) {
@@ -137,17 +153,22 @@ function conectarWebSocket() {
   });
 }
 
-conectarWebSocket();
-iniciarBotResiliente();
+function enviarVela(mult, horario, timestamp = Date.now()) {
+  const payload = {
+    mult: Number(mult),
+    time: horario,
+    timestamp
+  };
 
-async function iniciarBotResiliente() {
-  while (true) {
-    try {
-      await rodarMonitoramento();
-    } catch (erroGrave) {
-      console.error('[Bot] Erro crítico no ciclo do navegador:', erroGrave.message);
-      await new Promise((r) => setTimeout(r, 4000));
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+    console.log(`[Bot] Nova vela enviada: ${payload.mult.toFixed(2)}x às ${payload.time}`);
+  } else {
+    filaOffline.push(payload);
+    if (filaOffline.length > 50) {
+      filaOffline.shift();
     }
+    console.log(`[Bot] WebSocket em reconexão — vela enfileirada (${filaOffline.length}): ${payload.mult.toFixed(2)}x às ${payload.time}`);
   }
 }
 
@@ -180,7 +201,7 @@ async function ajustarFiltroLeve100Velas(page) {
       if (btn100) {
         btn100.click();
       }
-    });
+    }).catch(() => {});
   } catch (_) {}
 }
 
@@ -224,7 +245,6 @@ async function tentarAutoLoginSeNecessario(page) {
     console.log('[Bot] Sessão desconectada ou tela de login detectada. Executando auto-login...');
 
     if (!estadoAuth.temSenha) {
-      // Se houver botão/link de login na página antes do formulário, tenta clicar nele
       await page.evaluate(() => {
         const alvos = Array.from(document.querySelectorAll('a, button'));
         const gatilho = alvos.find((el) => {
@@ -232,15 +252,15 @@ async function tentarAutoLoginSeNecessario(page) {
           return t === 'entrar' || t === 'login' || t === 'fazer login' || t.includes('entrar');
         });
         if (gatilho) gatilho.click();
-      });
-      await new Promise((r) => setTimeout(r, 1500));
+      }).catch(() => {});
+      await sleep(1500);
     }
 
     const emailSelector = 'input[type="email"], input[name*="email" i], input[name*="user" i], input[name*="login" i]';
     const senhaSelector = 'input[type="password"]';
 
-    const campoEmail = await page.$(emailSelector);
-    const campoSenha = await page.$(senhaSelector);
+    const campoEmail = await page.$(emailSelector).catch(() => null);
+    const campoSenha = await page.$(senhaSelector).catch(() => null);
 
     if (campoEmail) {
       await campoEmail.click({ clickCount: 3 }).catch(() => {});
@@ -262,13 +282,13 @@ async function tentarAutoLoginSeNecessario(page) {
         return txt.includes('entrar') || txt.includes('login') || txt.includes('acessar');
       });
       if (btnEntrar) btnEntrar.click();
-    });
+    }).catch(() => {});
 
-    await new Promise((r) => setTimeout(r, 3500));
+    await sleep(3500);
 
     if (!page.url().includes('/history')) {
       await page.goto(URL_HISTORICO, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
-      await new Promise((r) => setTimeout(r, 2500));
+      await sleep(2500);
     }
 
     await ajustarFiltroLeve100Velas(page);
@@ -276,6 +296,10 @@ async function tentarAutoLoginSeNecessario(page) {
     console.log('[Bot] Auto-login concluído. Retomando leitura das velas...');
     return true;
   } catch (errLogin) {
+    if (errLogin.message && errLogin.message.includes('Execution context was destroyed')) {
+      await sleep(1200);
+      return true;
+    }
     console.warn('[Bot] Falha pontual no auto-login:', errLogin.message);
     return false;
   }
@@ -365,7 +389,7 @@ async function rodarMonitoramento() {
 
   baselineCapturado = false;
   chavesEnviadasSet.clear();
-  chavesEnviadasOrdem = [];
+  chavesEnviadasOrdem.length = 0;
   chaveCandidata = null;
   contadorEstabilidade = 0;
   lendoCiclo = false;
@@ -392,19 +416,19 @@ async function rodarMonitoramento() {
   console.log(`[Bot] Acessando ${URL_HISTORICO}...`);
   await page.goto(URL_HISTORICO, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
-  await new Promise((r) => setTimeout(r, 2500));
+  await sleep(2500);
   await tentarAutoLoginSeNecessario(page);
   await ajustarFiltroLeve100Velas(page);
 
   console.log('[Bot] Aguardando carregamento inicial da grade de velas...');
-  await new Promise((r) => setTimeout(r, 2000));
+  await sleep(2000);
 
   console.log('[Bot] Monitoramento ativo (modo análise manual — sem clique automático de aposta).');
   let ultimoReloadMs = Date.now();
 
   try {
     while (true) {
-      await new Promise((r) => setTimeout(r, INTERVALO_POLLING_MS));
+      await sleep(INTERVALO_POLLING_MS);
 
       if (lendoCiclo) continue;
       lendoCiclo = true;
@@ -433,7 +457,7 @@ async function rodarMonitoramento() {
           tempoUltimaVelaDetectada = Date.now();
           chaveCandidata = null;
           contadorEstabilidade = 0;
-          await new Promise((r) => setTimeout(r, 2000));
+          await sleep(2000);
           await tentarAutoLoginSeNecessario(page);
           await ajustarFiltroLeve100Velas(page);
           continue;
@@ -536,6 +560,10 @@ async function rodarMonitoramento() {
           }
         }
       } catch (erroCiclo) {
+        if (erroCiclo.message && erroCiclo.message.includes('Execution context was destroyed')) {
+          await sleep(1000);
+          continue;
+        }
         if (
           erroCiclo.message.includes('Target closed') ||
           erroCiclo.message.includes('Session closed') ||
@@ -553,33 +581,16 @@ async function rodarMonitoramento() {
   }
 }
 
-function normalizarHorario(horaBruta) {
-  if (!horaBruta) return null;
-  const partes = horaBruta.split(':');
-  if (partes.length === 2) {
-    return `${partes[0].padStart(2, '0')}:${partes[1].padStart(2, '0')}:00`;
-  }
-  if (partes.length === 3) {
-    return `${partes[0].padStart(2, '0')}:${partes[1].padStart(2, '0')}:${partes[2].padStart(2, '0')}`;
-  }
-  return null;
-}
-
-function enviarVela(mult, horario, timestamp = Date.now()) {
-  const payload = {
-    mult: Number(mult),
-    time: horario,
-    timestamp
-  };
-
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
-    console.log(`[Bot] Nova vela enviada: ${payload.mult.toFixed(2)}x às ${payload.time}`);
-  } else {
-    filaOffline.push(payload);
-    if (filaOffline.length > 50) {
-      filaOffline.shift();
+async function iniciarBotResiliente() {
+  while (true) {
+    try {
+      await rodarMonitoramento();
+    } catch (erroGrave) {
+      console.error('[Bot] Erro crítico no ciclo do navegador:', erroGrave.message);
+      await sleep(4000);
     }
-    console.log(`[Bot] WebSocket em reconexão — vela enfileirada (${filaOffline.length}): ${payload.mult.toFixed(2)}x às ${payload.time}`);
   }
 }
+
+conectarWebSocket();
+iniciarBotResiliente();

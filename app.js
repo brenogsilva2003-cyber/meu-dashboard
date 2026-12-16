@@ -119,7 +119,11 @@ function atualizarPainelSinal(analise) {
   const statusEl = document.getElementById('sinal-status');
   if (statusEl && analise.sinal) {
     const s = analise.sinal.toUpperCase();
-    if (s.includes('ENTRAR') || s.includes('FAVORÁVEL') || s.includes('OPORTUNIDADE') || s.includes('CONFLUÊNCIA')) {
+    const ceticismo = String(analise.nivel_ceticismo || '').toLowerCase();
+
+    if (s.includes('ENTRADA CAUTELOSA') || ceticismo === 'moderado') {
+      statusEl.style.color = '#ffffff';
+    } else if (s.includes('ENTRAR') || s.includes('FAVORÁVEL') || s.includes('OPORTUNIDADE') || s.includes('CONFLUÊNCIA') || s.includes('PRÉ-CONFIRMADA')) {
       statusEl.style.color = '#00ff88';
     } else if (s.includes('RECUAR') || s.includes('ALERTA') || s.includes('DEFESA') || s.includes('CAUTELA') || s.includes('ARMADILHA') || s.includes('EXAUSTÃO') || s.includes('POLUÍDA')) {
       statusEl.style.color = '#ff3366';
@@ -230,21 +234,43 @@ function renderizarVelasComCasas() {
 
   grid.innerHTML = paraExibir.map((item) => {
     const cor = getCorClass(item.mult);
+    const ehCautelosa = item.tipoRecomendacao === 'CAUTELOSA';
 
     let estiloCard = '';
     let estiloMult = '';
+    let badgeTipoHtml = '';
+    let tituloTooltip = `${item.mult.toFixed(2)}x${item.time ? ` (${item.time})` : ''}`;
 
     if (item.statusFeedback === 'acerto') {
-      estiloCard = 'border: 2px solid #22c55e; box-shadow: 0 0 10px rgba(34, 197, 94, 0.45);';
-      estiloMult = 'color: #4ade80; text-shadow: 0 0 6px rgba(34, 197, 94, 0.8); border-bottom: 2px solid #22c55e; display: inline-block; padding-bottom: 1px;';
+      if (ehCautelosa) {
+        estiloCard = 'border: 2px dashed #22c55e; box-shadow: 0 0 10px rgba(34, 197, 94, 0.35);';
+        estiloMult = 'color: #4ade80; text-shadow: 0 0 6px rgba(34, 197, 94, 0.75); border-bottom: 2px dashed #22c55e; display: inline-block; padding-bottom: 1px;';
+        badgeTipoHtml = `<div class="badge-tipo-rec cautelosa-acerto">C</div>`;
+      } else {
+        estiloCard = 'border: 2px solid #22c55e; box-shadow: 0 0 10px rgba(34, 197, 94, 0.45);';
+        estiloMult = 'color: #4ade80; text-shadow: 0 0 6px rgba(34, 197, 94, 0.8); border-bottom: 2px solid #22c55e; display: inline-block; padding-bottom: 1px;';
+        badgeTipoHtml = `<div class="badge-tipo-rec roxa-tatica-acerto">T</div>`;
+      }
+      const rotulo = item.rotuloRecomendacao || (ehCautelosa ? 'Entrada cautelosa' : 'Oportunidade tática em roxa');
+      tituloTooltip += ` • ACERTO (${rotulo}${item.alvoRecomendado ? ` | alvo ${item.alvoRecomendado}` : ''})`;
     } else if (item.statusFeedback === 'erro') {
-      estiloCard = 'border: 2px solid #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.45);';
-      estiloMult = 'color: #f87171; text-shadow: 0 0 6px rgba(239, 68, 68, 0.8); border-bottom: 2px solid #ef4444; display: inline-block; padding-bottom: 1px;';
+      if (ehCautelosa) {
+        estiloCard = 'border: 2px dashed #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.35);';
+        estiloMult = 'color: #f87171; text-shadow: 0 0 6px rgba(239, 68, 68, 0.75); border-bottom: 2px dashed #ef4444; display: inline-block; padding-bottom: 1px;';
+        badgeTipoHtml = `<div class="badge-tipo-rec cautelosa-erro">C</div>`;
+      } else {
+        estiloCard = 'border: 2px solid #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.45);';
+        estiloMult = 'color: #f87171; text-shadow: 0 0 6px rgba(239, 68, 68, 0.8); border-bottom: 2px solid #ef4444; display: inline-block; padding-bottom: 1px;';
+        badgeTipoHtml = `<div class="badge-tipo-rec roxa-tatica-erro">T</div>`;
+      }
+      const rotulo = item.rotuloRecomendacao || (ehCautelosa ? 'Entrada cautelosa' : 'Oportunidade tática em roxa');
+      tituloTooltip += ` • ERRO (${rotulo}${item.alvoRecomendado ? ` | alvo ${item.alvoRecomendado}` : ''})`;
     }
 
     return `
-      <div class="vela-item ${cor}" style="${estiloCard}">
+      <div class="vela-item ${cor}" style="${estiloCard}" title="${tituloTooltip.replace(/"/g, '&quot;')}">
         <div class="badge-casa">${item.badgeText}</div>
+        ${badgeTipoHtml}
         <div class="mult" style="${estiloMult}">${item.mult.toFixed(2)}x</div>
         <div class="time">${item.time || ''}</div>
       </div>
