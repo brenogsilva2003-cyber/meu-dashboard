@@ -173,6 +173,52 @@ function conectarWebSocket() {
 
 conectarWebSocket();
 
+function atualizarComparativoModalidades(analise) {
+  const infoMod = analise?.relatorioTatico?.inteligenciaModalidades;
+  if (!infoMod) return;
+
+  const c = infoMod.detalhes?.cautelosa || {
+    acertos: 0,
+    erros: 0,
+    winRatePct: Number(((infoMod.wrC || 0) * 100).toFixed(1)),
+    fatorAlvo: infoMod.fatorAlvoCautelosa || 1.0
+  };
+  const t = infoMod.detalhes?.tatica || {
+    acertos: 0,
+    erros: 0,
+    winRatePct: Number(((infoMod.wrT || 0) * 100).toFixed(1)),
+    fatorAlvo: infoMod.fatorAlvoTatica || 1.0
+  };
+
+  const pctC = Math.max(0, Math.min(100, Number(c.winRatePct) || 0));
+  const pctT = Math.max(0, Math.min(100, Number(t.winRatePct) || 0));
+
+  setVal('wr-cautelosa', `${pctC.toFixed(1)}%`);
+  setVal('wr-tatica', `${pctT.toFixed(1)}%`);
+
+  setVal('detalhe-cautelosa', `${c.acertos || 0}A / ${c.erros || 0}E • Alvo x${Number(c.fatorAlvo || 1).toFixed(2)}`);
+  setVal('detalhe-tatica', `${t.acertos || 0}A / ${t.erros || 0}E • Alvo x${Number(t.fatorAlvo || 1).toFixed(2)}`);
+
+  const barraC = document.getElementById('barra-cautelosa');
+  const barraT = document.getElementById('barra-tatica');
+  if (barraC) barraC.style.width = `${pctC}%`;
+  if (barraT) barraT.style.width = `${pctT}%`;
+
+  const badgeEl = document.getElementById('destaque-melhor-selo');
+  if (badgeEl) {
+    if (infoMod.melhorModalidade === 'CAUTELOSA') {
+      badgeEl.innerText = `Melhor agora: Cautelosa [C] (+${(pctC - pctT).toFixed(1)} pts)`;
+      badgeEl.style.color = '#4ade80';
+    } else if (infoMod.melhorModalidade === 'TATICA') {
+      badgeEl.innerText = `Melhor agora: Tática [T] (+${(pctT - pctC).toFixed(1)} pts)`;
+      badgeEl.style.color = '#00f0ff';
+    } else {
+      badgeEl.innerText = 'Rendimento equilibrado entre [C] e [T]';
+      badgeEl.style.color = '#ffcc00';
+    }
+  }
+}
+
 function atualizarPainelSinal(analise) {
   setVal('sinal-status', analise.sinal || '⚪ AGUARDANDO...');
   setVal('sinal-motivo', analise.motivo || 'Processando...');
@@ -181,6 +227,8 @@ function atualizarPainelSinal(analise) {
   const confiancaStr = analise.confianca || '0%';
   const taxaAcertoStr = analise.taxaAcerto || '0.0%';
   setVal('sinal-confianca', `Confiança: ${confiancaStr} | Win Rate: ${taxaAcertoStr}`);
+
+  atualizarComparativoModalidades(analise);
 
   const statusEl = document.getElementById('sinal-status');
   if (statusEl && analise.sinal) {
