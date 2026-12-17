@@ -354,6 +354,7 @@ function renderizarVelasComCasas() {
     let estiloMult = '';
     let badgeTipoHtml = '';
     let tituloTooltip = `${item.mult.toFixed(2)}x${item.time ? ` (${item.time})` : ''}`;
+    const detalheExtra = item.detalhesSinal ? ` — ${item.detalhesSinal}` : '';
 
     if (item.statusFeedback === 'acerto') {
       if (ehCautelosa) {
@@ -366,7 +367,7 @@ function renderizarVelasComCasas() {
         badgeTipoHtml = `<div class="badge-tipo-rec roxa-tatica-acerto">T</div>`;
       }
       const rotulo = item.rotuloRecomendacao || (ehCautelosa ? 'Entrada cautelosa' : 'Oportunidade tática em roxa');
-      tituloTooltip += ` • ACERTO (${rotulo}${item.alvoRecomendado ? ` | alvo ${item.alvoRecomendado}` : ''})`;
+      tituloTooltip += ` • ACERTO (${rotulo}${item.alvoRecomendado ? ` | alvo ${item.alvoRecomendado}` : ''})${detalheExtra}`;
     } else if (item.statusFeedback === 'erro') {
       if (ehCautelosa) {
         estiloCard = 'border: 2px dashed #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.35);';
@@ -378,7 +379,9 @@ function renderizarVelasComCasas() {
         badgeTipoHtml = `<div class="badge-tipo-rec roxa-tatica-erro">T</div>`;
       }
       const rotulo = item.rotuloRecomendacao || (ehCautelosa ? 'Entrada cautelosa' : 'Oportunidade tática em roxa');
-      tituloTooltip += ` • ERRO (${rotulo}${item.alvoRecomendado ? ` | alvo ${item.alvoRecomendado}` : ''})`;
+      tituloTooltip += ` • ERRO (${rotulo}${item.alvoRecomendado ? ` | alvo ${item.alvoRecomendado}` : ''})${detalheExtra}`;
+    } else if (item.detalhesSinal) {
+      tituloTooltip += detalheExtra;
     }
 
     return `
