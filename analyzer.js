@@ -1,6 +1,6 @@
 /**
  * Motor Avançado de Análise Tática e Preditiva - Mentalidade de Trader (Aviator/Spribe)
- * Versão Orgânica Evolutiva + Memória de Fadiga Context-Aware & Freio Adaptativo de Erros
+ * Versão Orgânica Evolutiva + Indicador de Limitação de Casas Negativas & Equilíbrio Tático
  */
 
 const fs = require('fs');
@@ -15,7 +15,8 @@ const ESTADO_PADRAO = {
     fluxoHarmonicoTatico: { acertos: 5, erros: 2, superacoes: 0, peso: 1.0 },
     gatilhoRosaEstrutural: { acertos: 5, erros: 2, superacoes: 0, peso: 1.0 },
     surfeTetoDinamico: { acertos: 5, erros: 2, superacoes: 0, peso: 1.0 },
-    entradaCautelosaTatica: { acertos: 5, erros: 2, superacoes: 0, peso: 1.0 }
+    entradaCautelosaTatica: { acertos: 5, erros: 2, superacoes: 0, peso: 1.0 },
+    limitacaoNegativaTatica: { acertos: 5, erros: 2, superacoes: 0, peso: 1.0 }
   },
   desempenhoModalidades: {
     cautelosa: {
@@ -48,7 +49,7 @@ const ESTADO_PADRAO = {
     pesoMemoriaLonga: 1.0,
     fatorAlvoRoxaGlobal: 1.0,
     fatorAlvoRosaGlobal: 1.0,
-    limiarEntradaCautelosa: 48
+    limiarEntradaCautelosa: 46
   },
   estatisticasAlvo: {
     avaliacoes: 0,
@@ -85,7 +86,7 @@ function carregarEstado() {
             ? parsed.memoriaSituacoes
             : {},
         episodiosMemoria: Array.isArray(parsed.episodiosMemoria)
-          ? parsed.episodiosMemoria.slice(-260)
+          ? parsed.episodiosMemoria.slice(-300)
           : [],
         historicoResultadosSinais: Array.isArray(parsed.historicoResultadosSinais)
           ? parsed.historicoResultadosSinais.slice(-60)
@@ -110,7 +111,7 @@ function carregarEstado() {
   return JSON.parse(JSON.stringify(ESTADO_PADRAO));
 }
 
-function podarMemoriaSituacoes(mapaSituacoes, limite = 180) {
+function podarMemoriaSituacoes(mapaSituacoes, limite = 200) {
   const entradas = Object.entries(mapaSituacoes || {});
   if (entradas.length <= limite) return mapaSituacoes || {};
   entradas.sort((a, b) => (b[1]?.ultimaAtualizacao || 0) - (a[1]?.ultimaAtualizacao || 0));
@@ -129,9 +130,9 @@ function salvarEstado(estado, forcar = false) {
   try {
     const payload = {
       ...estado,
-      memoriaSituacoes: podarMemoriaSituacoes(estado.memoriaSituacoes, 180),
+      memoriaSituacoes: podarMemoriaSituacoes(estado.memoriaSituacoes, 200),
       episodiosMemoria: Array.isArray(estado.episodiosMemoria)
-        ? estado.episodiosMemoria.slice(-260)
+        ? estado.episodiosMemoria.slice(-300)
         : [],
       historicoResultadosSinais: Array.isArray(estado.historicoResultadosSinais)
         ? estado.historicoResultadosSinais.slice(-60)
@@ -253,15 +254,15 @@ function atualizarModalidade(tipoRecomendacao, acertou, superouAlvo) {
     mod.errosSeguidos = 0;
     if (superouAlvo) {
       mod.superacoes = (mod.superacoes || 0) + 1;
-      mod.fatorAlvo = clamp((mod.fatorAlvo || 1.0) * 1.03, 0.75, 1.32);
+      mod.fatorAlvo = clamp((mod.fatorAlvo || 1.0) * 1.03, 0.78, 1.32);
     } else {
-      mod.fatorAlvo = clamp((mod.fatorAlvo || 1.0) * 1.01, 0.75, 1.32);
+      mod.fatorAlvo = clamp((mod.fatorAlvo || 1.0) * 1.01, 0.78, 1.32);
     }
   } else {
     mod.erros = (mod.erros || 0) + 1;
     mod.errosSeguidos = (mod.errosSeguidos || 0) + 1;
     mod.acertosSeguidos = 0;
-    mod.fatorAlvo = clamp((mod.fatorAlvo || 1.0) * 0.93, 0.75, 1.32);
+    mod.fatorAlvo = clamp((mod.fatorAlvo || 1.0) * 0.94, 0.78, 1.32);
   }
 
   return { chave, ...mod };
@@ -277,7 +278,109 @@ function registrarResultadoSinalRecente(registro) {
   }
 }
 
-function avaliarFadigaERitmoRecente(stats, janela18, assinaturaAtual) {
+// ====================== INDICADOR DE LIMITAÇÃO DE CASAS NEGATIVAS ======================
+
+function analisarLimitacaoNegativas(historyData) {
+  const janela = historyData.slice(0, Math.min(45, historyData.length));
+  const blocosNegativos = [];
+  let atual = 0;
+
+  for (let i = 0; i < janela.length; i++) {
+    if (janela[i].mult < 2.0) {
+      atual++;
+    } else if (atual > 0) {
+      blocosNegativos.push({ tamanho: atual, indiceFim: i - 1 });
+      atual = 0;
+    }
+  }
+  if (atual > 0) {
+    blocosNegativos.push({ tamanho: atual, indiceFim: janela.length - 1 });
+  }
+
+  const blocosFechados = blocosNegativos.filter(b => b.indiceFim > 0 || historyData[0]?.mult >= 2.0);
+  const tamanhosFechados = blocosFechados.map(b => b.tamanho).filter(t => t <= 4);
+
+  let limiteEstimado = 2;
+  if (tamanhosFechados.length >= 2) {
+    const freq = {};
+    for (const t of tamanhosFechados) {
+      freq[t] = (freq[t] || 0) + 1;
+    }
+    let melhorTam = 2;
+    let melhorCont = -1;
+    for (const [tamStr, cont] of Object.entries(freq)) {
+      const tam = Number(tamStr);
+      if (cont > melhorCont || (cont === melhorCont && tam <= 2)) {
+        melhorCont = cont;
+        melhorTam = tam;
+      }
+    }
+    limiteEstimado = clamp(melhorTam, 1, 3);
+  }
+
+  const casasNegativasAtuais = (() => {
+    let c = 0;
+    for (const v of historyData) {
+      if (v.mult < 2.0) c++;
+      else break;
+    }
+    return c;
+  })();
+
+  let empatiasReacaoHistorica = 0;
+  let totalTentativasLimite = 0;
+  for (let i = 2; i < Math.min(historyData.length - 1, 42); i++) {
+    let run = 0;
+    for (let j = i; j < historyData.length; j++) {
+      if (historyData[j].mult < 2.0) run++;
+      else break;
+    }
+    if (run >= limiteEstimado && run <= limiteEstimado + 1) {
+      totalTentativasLimite++;
+      if (historyData[i - 1].mult >= 2.0) {
+        empatiasReacaoHistorica++;
+      }
+    }
+  }
+
+  const taxaReacaoLimite = totalTentativasLimite >= 2
+    ? empatiasReacaoHistorica / totalTentativasLimite
+    : 0.55;
+
+  const atingiuLimiteParaEntrada =
+    casasNegativasAtuais >= limiteEstimado &&
+    casasNegativasAtuais <= limiteEstimado + 1 &&
+    taxaReacaoLimite >= 0.42;
+
+  const extrapolouLimiteComForca = casasNegativasAtuais >= limiteEstimado + 2;
+
+  let ajusteScoreLimitacao = 0;
+  if (atingiuLimiteParaEntrada) {
+    ajusteScoreLimitacao = Math.round(6 + (taxaReacaoLimite - 0.45) * 14);
+  } else if (extrapolouLimiteComForca) {
+    ajusteScoreLimitacao = -7;
+  }
+
+  const resumo = `Limitação: teto recente ~${limiteEstimado} casa(s) neg. | atual: ${casasNegativasAtuais} neg. (${
+    atingiuLimiteParaEntrada
+      ? `ponto de reação / próx. casa tática (${Math.round(taxaReacaoLimite * 100)}% histórico)`
+      : extrapolouLimiteComForca
+        ? 'limite rompido / aguardando respiro'
+        : 'dentro da faixa normal'
+  })`;
+
+  return {
+    limiteEstimado,
+    casasNegativasAtuais,
+    atingiuLimiteParaEntrada,
+    extrapolouLimiteComForca,
+    taxaReacaoLimite,
+    ajusteScoreLimitacao: clamp(ajusteScoreLimitacao, -9, 13),
+    resumo
+  };
+}
+
+function avaliarFadigaERitmoRecente(stats, janela18, assinaturaAtual, limitacao) {
   const ultimasEntradas = historicoResultadosSinais
     .filter(r => r.tipoAcao === 'ENTRADA')
     .slice(-10);
@@ -296,45 +399,47 @@ function avaliarFadigaERitmoRecente(stats, janela18, assinaturaAtual) {
   const alertas = [];
 
   if (errosConsecutivos >= 2) {
-    const extraSeq = Math.min(18, (errosConsecutivos - 1) * 7);
+    const basePen = Math.min(13, (errosConsecutivos - 1) * 5);
+    const alivioPorLimitacao = limitacao?.atingiuLimiteParaEntrada ? 3 : 0;
+    const extraSeq = Math.max(2, basePen - alivioPorLimitacao);
     penalidadeFadiga += extraSeq;
     exigirConfirmacaoForte = true;
     alertas.push(`${errosConsecutivos} erros seguidos (-${extraSeq} pts)`);
   }
 
-  if (ultimasEntradas.length >= 4 && taxaRecente10 < 0.45) {
-    const penTaxa = Math.round((0.45 - taxaRecente10) * 32);
+  if (ultimasEntradas.length >= 4 && taxaRecente10 < 0.42) {
+    const penTaxa = Math.round((0.42 - taxaRecente10) * 24);
     penalidadeFadiga += penTaxa;
     exigirConfirmacaoForte = true;
-    alertas.push(`ritmo recente fraco ${acertosRecentes10}/${ultimasEntradas.length} (-${penTaxa} pts)`);
+    alertas.push(`ritmo recente ${acertosRecentes10}/${ultimasEntradas.length} (-${penTaxa} pts)`);
   }
 
-  if (errosMesmaAssinaturaRecentes >= 2) {
-    const penCtx = errosMesmaAssinaturaRecentes * 5;
+  if (errosMesmaAssinaturaRecentes >= 2 && !limitacao?.atingiuLimiteParaEntrada) {
+    const penCtx = errosMesmaAssinaturaRecentes * 4;
     penalidadeFadiga += penCtx;
     exigirConfirmacaoForte = true;
-    alertas.push(`fadiga no contexto atual (${errosMesmaAssinaturaRecentes} falhas recentes; -${penCtx} pts)`);
+    alertas.push(`fadiga no contexto (${errosMesmaAssinaturaRecentes} falhas; -${penCtx} pts)`);
   }
 
-  if (errosRecentes10 >= 4 && stats.azuisSeguidas >= 2) {
-    penalidadeFadiga += 6;
+  if (errosRecentes10 >= 4 && stats.azuisSeguidas >= 3 && !limitacao?.atingiuLimiteParaEntrada) {
+    penalidadeFadiga += 5;
     exigirConfirmacaoForte = true;
-    alertas.push('pressão azul em fase de desgaste (-6 pts)');
+    alertas.push('pressão azul persistente (-5 pts)');
   }
 
   const ritmoCurtoSaudavel =
-    stats.azuisSeguidas <= 1 &&
-    janela18.densAzuis18 <= 0.44 &&
-    janela18.mediaRoxa18 >= 2.85 &&
-    janela18.tendencia18 !== 'pressionada' &&
-    acertosConsecutivos >= 1;
+    (stats.azuisSeguidas <= 2 &&
+      janela18.densAzuis18 <= 0.52 &&
+      janela18.mediaRoxa18 >= 2.65 &&
+      janela18.tendencia18 !== 'pressionada') ||
+    Boolean(limitacao?.atingiuLimiteParaEntrada && janela18.mediaRoxa18 >= 2.50);
 
   let bonusRecuperacao = 0;
-  if (acertosConsecutivos >= 2 && taxaRecente10 >= 0.60) {
-    bonusRecuperacao = 5;
+  if (acertosConsecutivos >= 1 && taxaRecente10 >= 0.55) {
+    bonusRecuperacao = acertosConsecutivos >= 2 ? 6 : 3;
   }
 
-  const ajusteLiquido = clamp(bonusRecuperacao - penalidadeFadiga, -32, 8);
+  const ajusteLiquido = clamp(bonusRecuperacao - penalidadeFadiga, -24, 9);
 
   return {
     errosRecentes10,
@@ -348,7 +453,7 @@ function avaliarFadigaERitmoRecente(stats, janela18, assinaturaAtual) {
     ritmoCurtoSaudavel,
     resumo: alertas.length
       ? `Fadiga: ${alertas.join(' | ')}`
-      : `Ritmo estável (${acertosRecentes10}/${Math.max(1, ultimasEntradas.length)} recentes)`
+      : `Ritmo saudável (${acertosRecentes10}/${Math.max(1, ultimasEntradas.length)} recentes)`
   };
 }
 
@@ -368,21 +473,21 @@ function avaliarInteligenciaModalidades() {
   let penalizarCautelosa = false;
 
   if (totalT >= 3) {
-    if (wrT >= 0.68 && (t.errosSeguidos || 0) === 0) {
+    if (wrT >= 0.65 && (t.errosSeguidos || 0) === 0) {
       ajusteScoreTatica += 5;
-    } else if (wrT < 0.45 || (t.errosSeguidos || 0) >= 2) {
-      ajusteScoreTatica -= 7;
-      if ((t.errosSeguidos || 0) >= 2 && wrC >= wrT) {
+    } else if (wrT < 0.42 || (t.errosSeguidos || 0) >= 3) {
+      ajusteScoreTatica -= 5;
+      if ((t.errosSeguidos || 0) >= 3 && wrC > wrT + 0.08) {
         forcarModoCauteloso = true;
       }
     }
   }
 
   if (totalC >= 3) {
-    if (wrC >= 0.68 && (c.errosSeguidos || 0) === 0) {
+    if (wrC >= 0.65 && (c.errosSeguidos || 0) === 0) {
       ajusteScoreCautelosa += 4;
-    } else if (wrC < 0.45 || (c.errosSeguidos || 0) >= 2) {
-      ajusteScoreCautelosa -= 7;
+    } else if (wrC < 0.42 || (c.errosSeguidos || 0) >= 3) {
+      ajusteScoreCautelosa -= 5;
       penalizarCautelosa = true;
     }
   }
@@ -392,10 +497,10 @@ function avaliarInteligenciaModalidades() {
   return {
     wrC,
     wrT,
-    fatorAlvoCautelosa: clamp(c.fatorAlvo || 1.0, 0.75, 1.32),
-    fatorAlvoTatica: clamp(t.fatorAlvo || 1.0, 0.75, 1.32),
-    ajusteScoreCautelosa: clamp(ajusteScoreCautelosa, -10, 8),
-    ajusteScoreTatica: clamp(ajusteScoreTatica, -10, 8),
+    fatorAlvoCautelosa: clamp(c.fatorAlvo || 1.0, 0.78, 1.32),
+    fatorAlvoTatica: clamp(t.fatorAlvo || 1.0, 0.78, 1.32),
+    ajusteScoreCautelosa: clamp(ajusteScoreCautelosa, -8, 8),
+    ajusteScoreTatica: clamp(ajusteScoreTatica, -8, 8),
     forcarModoCauteloso,
     penalizarCautelosa,
     resumo
@@ -438,15 +543,15 @@ function registrarResultadoSituacao(assinatura, tipo, acertou, superouAlvo = fal
       sit.acertos++;
       if (superouAlvo) {
         sit.superacoes = (sit.superacoes || 0) + 1;
-        sit.fatorAlvo = clamp(sit.fatorAlvo * 1.04, 0.75, 1.35);
+        sit.fatorAlvo = clamp(sit.fatorAlvo * 1.04, 0.78, 1.35);
       } else {
-        sit.fatorAlvo = clamp(sit.fatorAlvo * 1.01, 0.75, 1.35);
+        sit.fatorAlvo = clamp(sit.fatorAlvo * 1.015, 0.78, 1.35);
       }
     } else {
       sit.erros++;
       if (falhouAlvo) {
         sit.falhasAlvo = (sit.falhasAlvo || 0) + 1;
-        sit.fatorAlvo = clamp(sit.fatorAlvo * 0.91, 0.75, 1.35);
+        sit.fatorAlvo = clamp(sit.fatorAlvo * 0.92, 0.78, 1.35);
       }
     }
   } else if (tipo === 'ESPERA' && acertou) {
@@ -469,8 +574,8 @@ function registrarEpisodioOrganico(snapshotContexto, multResultado, alvoUsado, a
     superou: Boolean(superou),
     ts: Date.now()
   });
-  if (episodiosMemoria.length > 260) {
-    episodiosMemoria = episodiosMemoria.slice(-260);
+  if (episodiosMemoria.length > 300) {
+    episodiosMemoria = episodiosMemoria.slice(-300);
   }
 }
 
@@ -485,7 +590,7 @@ function consultarMemoriaEpisodica(stats, assinaturaAtual) {
     };
   }
 
-  const recentes = episodiosMemoria.slice(-180);
+  const recentes = episodiosMemoria.slice(-200);
   let somaPeso = 0;
   let somaAcerto = 0;
   let somaMult = 0;
@@ -497,7 +602,7 @@ function consultarMemoriaEpisodica(stats, assinaturaAtual) {
     const mesmaAssinatura = ep.assinatura && ep.assinatura === assinaturaAtual ? 0.35 : 0;
 
     const similaridade = clamp(1.0 - (diffAzul * 1.1 + diffRoxa * 0.7) + mesmoRegime + mesmaAssinatura, 0, 1);
-    if (similaridade >= 0.52) {
+    if (similaridade >= 0.50) {
       somaPeso += similaridade;
       somaAcerto += (ep.acertou ? 1 : 0) * similaridade;
       somaMult += (ep.multApos || 1.5) * similaridade;
@@ -518,24 +623,24 @@ function consultarMemoriaEpisodica(stats, assinaturaAtual) {
   const mediaMultApos = somaMult / somaPeso;
   let ajusteScore = 0;
 
-  if (taxaAcertoEpisodios >= 0.68 && mediaMultApos >= 2.0) {
+  if (taxaAcertoEpisodios >= 0.65 && mediaMultApos >= 1.95) {
     ajusteScore = 7;
-  } else if (taxaAcertoEpisodios <= 0.38 || mediaMultApos < 1.68) {
-    ajusteScore = -9;
+  } else if (taxaAcertoEpisodios <= 0.35 || mediaMultApos < 1.60) {
+    ajusteScore = -7;
   } else {
-    ajusteScore = Math.round((taxaAcertoEpisodios - 0.5) * 11);
+    ajusteScore = Math.round((taxaAcertoEpisodios - 0.5) * 10);
   }
 
   return {
     amostras: Math.round(somaPeso * 2),
     taxaAcertoEpisodios,
     mediaMultApos,
-    ajusteScore: clamp(ajusteScore, -11, 9),
+    ajusteScore: clamp(ajusteScore, -9, 9),
     resumo: `${Math.round(taxaAcertoEpisodios * 100)}% acerto em cenários afins (média pós: ${mediaMultApos.toFixed(2)}x)`
   };
 }
 
-function avaliarSituacaoAtual(assinaturaAtual) {
+function avaliarSituacaoAtual(assinaturaAtual, limitacao) {
   const sit = memoriaSituacoes[assinaturaAtual];
   if (!sit) {
     return {
@@ -555,19 +660,23 @@ function avaliarSituacaoAtual(assinaturaAtual) {
   let forcarEspera = false;
 
   if (totalEntradas >= 2 && taxaSituacao !== null) {
-    if (taxaSituacao >= 0.70) {
+    if (taxaSituacao >= 0.65) {
       ajusteScore += 7;
-    } else if (taxaSituacao <= 0.35) {
-      ajusteScore -= 10;
+    } else if (taxaSituacao <= 0.32) {
+      ajusteScore -= limitacao?.atingiuLimiteParaEntrada ? 4 : 8;
     }
   }
 
-  if ((sit.esperasUteis || 0) >= 3 && totalEntradas < 4) {
-    ajusteScore -= 4;
+  if ((sit.esperasUteis || 0) >= 4 && totalEntradas < 4) {
+    ajusteScore -= 3;
   }
 
   const ocorrenciasErro = sit.erros || 0;
-  if (ocorrenciasErro >= 3 && (taxaSituacao === null || taxaSituacao < 0.45)) {
+  if (
+    ocorrenciasErro >= 5 &&
+    (taxaSituacao === null || taxaSituacao < 0.35) &&
+    !limitacao?.atingiuLimiteParaEntrada
+  ) {
     forcarEspera = true;
   }
 
@@ -576,11 +685,11 @@ function avaliarSituacaoAtual(assinaturaAtual) {
     : null;
 
   return {
-    ajusteScore: clamp(ajusteScore, -15, 10),
+    ajusteScore: clamp(ajusteScore, -12, 10),
     forcarEspera,
     ocorrenciasErro,
     taxaSituacao,
-    fatorAlvoSituacao: clamp(sit.fatorAlvo || 1.0, 0.75, 1.35),
+    fatorAlvoSituacao: clamp(sit.fatorAlvo || 1.0, 0.78, 1.35),
     resumo
   };
 }
@@ -670,24 +779,25 @@ function formatarRetornoServidor(payload, historyData, teoriaUsada, relatorioTat
 
 // ====================== SENSO CRÍTICO (CURTO VS LONGO PRAZO) & SIMULAÇÃO ======================
 
-function avaliarSentidoCritico(stats, janela18, memoriaLonga, padrao, episodica, tetos) {
+function avaliarSentidoCritico(stats, janela18, memoriaLonga, padrao, episodica, tetos, limitacao) {
   const maturidade = clamp(memoriaLonga.totalVelas / 160, 0.25, 1.0);
   const pesoLongo = clamp((0.35 + maturidade * 0.45) * parametrosAdaptativos.pesoMemoriaLonga, 0.25, 0.85);
   const pesoCurto = clamp(1.0 - pesoLongo * 0.55, 0.35, 0.80);
 
   let scoreCurto = 0;
   if (janela18.tendencia18 === 'melhorando') scoreCurto += 6;
-  else if (janela18.tendencia18 === 'pressionada') scoreCurto -= 8;
+  else if (janela18.tendencia18 === 'pressionada') scoreCurto -= limitacao?.atingiuLimiteParaEntrada ? 3 : 6;
 
-  if (janela18.mediaRoxa18 >= 2.95 && janela18.densAzuis18 <= 0.45) scoreCurto += 6;
-  else if (janela18.densAzuis18 >= 0.58 || stats.azuisSeguidas >= 2) scoreCurto -= 8;
+  if (janela18.mediaRoxa18 >= 2.85 && janela18.densAzuis18 <= 0.48) scoreCurto += 6;
+  else if (janela18.densAzuis18 >= 0.64 || stats.azuisSeguidas >= 3) scoreCurto -= 6;
 
+  if (limitacao?.atingiuLimiteParaEntrada) scoreCurto += 5;
   if (stats.faseRespiro) scoreCurto += 4;
-  if (stats.faseExaustao) scoreCurto -= 10;
+  if (stats.faseExaustao) scoreCurto -= 8;
 
   let scoreLongo = 0;
-  if (memoriaLonga.taxaGlobal2x >= 0.52 && memoriaLonga.mediaGlobalRoxa >= 2.80) scoreLongo += 6;
-  else if (memoriaLonga.taxaGlobal2x < 0.40 || memoriaLonga.mediaGlobalRoxa < 2.40) scoreLongo -= 6;
+  if (memoriaLonga.taxaGlobal2x >= 0.50 && memoriaLonga.mediaGlobalRoxa >= 2.75) scoreLongo += 6;
+  else if (memoriaLonga.taxaGlobal2x < 0.38 || memoriaLonga.mediaGlobalRoxa < 2.35) scoreLongo -= 6;
 
   if (memoriaLonga.correspondencias >= 2 && memoriaLonga.taxa2xHistorica !== null) {
     scoreLongo += Math.round((memoriaLonga.taxa2xHistorica - 0.5) * 16);
@@ -704,16 +814,16 @@ function avaliarSentidoCritico(stats, janela18, memoriaLonga, padrao, episodica,
 
   let ajusteCritico = clamp(
     Math.round(scoreCurto * pesoCurto + scoreLongo * pesoLongo),
-    -15,
+    -13,
     14
   );
 
   let alertaCritico = null;
   if (scoreCurto >= 6 && scoreLongo <= -4) {
-    ajusteCritico -= 4;
+    ajusteCritico -= 3;
     alertaCritico = 'curto prazo aquecido em mesa historicamente travada — exigindo alvo mais curto';
   } else if (tetos.trolagemRosaAtiva && scoreCurto > 0) {
-    ajusteCritico -= 3;
+    ajusteCritico -= 2;
     alertaCritico = 'resistência na faixa 8x–9.99x limita projeção';
   } else if (horizonteDominante === 'EQUILIBRADO' && (scoreCurto + scoreLongo) >= 6) {
     ajusteCritico += 2;
@@ -727,44 +837,54 @@ function avaliarSentidoCritico(stats, janela18, memoriaLonga, padrao, episodica,
     scoreCurto,
     scoreLongo,
     divergencia,
-    ajusteCritico: clamp(ajusteCritico, -15, 15),
+    ajusteCritico: clamp(ajusteCritico, -14, 15),
     alertaCritico,
     resumo: `Crítico (${horizonteDominante} | curto ${scoreCurto >= 0 ? '+' : ''}${scoreCurto} vs longo ${scoreLongo >= 0 ? '+' : ''}${scoreLongo})`
   };
 }
 
-function simularCenariosFuturos(historyData, stats, janela18, armadilha, tetos, padrao, situacao, sentidoCritico) {
+function simularCenariosFuturos(historyData, stats, janela18, armadilha, tetos, padrao, situacao, sentidoCritico, limitacao) {
   const v0 = historyData[0]?.mult ?? 0;
 
-  let probContinuidade = 45;
-  let probRetracaoFalsa = 29;
+  let probContinuidade = 47;
+  let probRetracaoFalsa = 27;
   let probQuebra = 26;
 
   if (v0 >= 2.0 && v0 < 10.0) {
     probContinuidade += 9;
     probQuebra -= 5;
   } else if (v0 < 1.40) {
-    probQuebra += 11;
-    probContinuidade -= 8;
+    if (limitacao?.atingiuLimiteParaEntrada) {
+      probContinuidade += 8;
+      probQuebra -= 6;
+    } else {
+      probQuebra += 8;
+      probContinuidade -= 6;
+    }
+  }
+
+  if (limitacao?.atingiuLimiteParaEntrada) {
+    probContinuidade += 9;
+    probQuebra -= 7;
   }
 
   if (janela18.tendencia18 === 'melhorando') {
     probContinuidade += 8;
     probQuebra -= 6;
   } else if (janela18.tendencia18 === 'pressionada') {
-    probQuebra += 10;
-    probContinuidade -= 8;
+    probQuebra += 7;
+    probContinuidade -= 6;
   }
 
   if (armadilha.armadilhaDetectada || tetos.trolagemRosaAtiva) {
-    probRetracaoFalsa += 15;
-    probQuebra += 6;
-    probContinuidade -= 15;
+    probRetracaoFalsa += 13;
+    probQuebra += 5;
+    probContinuidade -= 13;
   }
 
-  if (stats.faseExaustao || stats.azuisSeguidas >= 3) {
-    probQuebra += 15;
-    probContinuidade -= 12;
+  if (stats.faseExaustao || stats.azuisSeguidas >= 4) {
+    probQuebra += 13;
+    probContinuidade -= 10;
   } else if (stats.faseRespiro) {
     probContinuidade += 8;
     probQuebra -= 6;
@@ -800,16 +920,16 @@ function simularCenariosFuturos(historyData, stats, janela18, armadilha, tetos, 
 
   if (pQuebra >= pCont && pQuebra >= pRet) {
     cenarioProvavel = 'QUEBRA';
-    ajusteSimulacao = -9;
-    fatorAlvoSimulacao = 0.87;
+    ajusteSimulacao = -7;
+    fatorAlvoSimulacao = 0.89;
   } else if (pRet > pCont) {
     cenarioProvavel = 'RETRAÇÃO_FALSO_PAGAMENTO';
-    ajusteSimulacao = -6;
-    fatorAlvoSimulacao = 0.89;
+    ajusteSimulacao = -5;
+    fatorAlvoSimulacao = 0.90;
   } else {
     cenarioProvavel = 'CONTINUIDADE';
-    ajusteSimulacao = pCont >= 58 ? 7 : 3;
-    fatorAlvoSimulacao = pCont >= 64 ? 1.04 : 1.0;
+    ajusteSimulacao = pCont >= 56 ? 7 : 4;
+    fatorAlvoSimulacao = pCont >= 62 ? 1.05 : 1.0;
   }
 
   const resumo = `Cenário mais provável: ${cenarioProvavel} (continuidade ${pCont}% | retração/falso ${pRet}% | quebra ${pQuebra}%)`;
@@ -821,15 +941,15 @@ function simularCenariosFuturos(historyData, stats, janela18, armadilha, tetos, 
       retracaoFalsoPagamento: pRet,
       quebra: pQuebra
     },
-    ajusteSimulacao: clamp(ajusteSimulacao, -11, 9),
-    fatorAlvoSimulacao: clamp(fatorAlvoSimulacao, 0.85, 1.08),
+    ajusteSimulacao: clamp(ajusteSimulacao, -9, 9),
+    fatorAlvoSimulacao: clamp(fatorAlvoSimulacao, 0.86, 1.08),
     resumo
   };
 }
 
 // ====================== PRÉ-CONFIRMAÇÃO & ENTRADA CAUTELOSA ======================
 
-function avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga, situacao) {
+function avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga, situacao, limitacao) {
   const v0 = historyData[0]?.mult ?? 0;
   const v1 = historyData[1]?.mult ?? 0;
   const v2 = historyData[2]?.mult ?? 0;
@@ -845,32 +965,37 @@ function avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLong
     indicios.push('queda isolada após base roxa');
   }
 
-  if (janela18.mediaRoxa18 >= 2.85 && janela18.densAzuis18 <= 0.48) {
+  if (limitacao?.atingiuLimiteParaEntrada) {
+    pontosPre += 5;
+    indicios.push(`limite negativo (${limitacao.limiteEstimado}) atingido para reação`);
+  }
+
+  if (janela18.mediaRoxa18 >= 2.80 && janela18.densAzuis18 <= 0.50) {
     pontosPre += 5;
     indicios.push('18v com roxas saudáveis e pressão azul contida');
   }
 
-  if (padrao.amostras >= 3 && padrao.taxaPagou2x !== null && padrao.taxaPagou2x >= 0.60) {
+  if (padrao.amostras >= 3 && padrao.taxaPagou2x !== null && padrao.taxaPagou2x >= 0.58) {
     pontosPre += 4;
     indicios.push(`padrão similar em ${(padrao.taxaPagou2x * 100).toFixed(0)}% em 2x+`);
   }
 
-  if (memoriaLonga.correspondencias >= 2 && memoriaLonga.taxa2xHistorica !== null && memoriaLonga.taxa2xHistorica >= 0.60) {
+  if (memoriaLonga.correspondencias >= 2 && memoriaLonga.taxa2xHistorica !== null && memoriaLonga.taxa2xHistorica >= 0.58) {
     pontosPre += 3;
     indicios.push('memória longa favorável');
   }
 
-  if (situacao.taxaSituacao !== null && situacao.taxaSituacao >= 0.65) {
+  if (situacao.taxaSituacao !== null && situacao.taxaSituacao >= 0.62) {
     pontosPre += 3;
     indicios.push('histórico favorável nessa situação');
   }
 
-  if (stats.azuisSeguidas >= 2 || (v0 < 1.35 && v1 < 1.35)) {
-    pontosPre -= 7;
+  if (stats.azuisSeguidas >= 3 && !limitacao?.atingiuLimiteParaEntrada) {
+    pontosPre -= 6;
     indicios.push('perda de tração curta');
   }
 
-  const ajuste = clamp(pontosPre, -7, 12);
+  const ajuste = clamp(pontosPre, -6, 13);
   const preConfirmada = ajuste >= 7 && indicios.length >= 2;
 
   return {
@@ -905,19 +1030,19 @@ function analisarJanela18(historyData) {
 
   const deltaTendencia = taxa2xRecentes - taxa2xAnteriores;
   let tendencia18 = 'estavel';
-  if (deltaTendencia >= 0.16) tendencia18 = 'melhorando';
-  else if (deltaTendencia <= -0.20) tendencia18 = 'pressionada';
+  if (deltaTendencia >= 0.15) tendencia18 = 'melhorando';
+  else if (deltaTendencia <= -0.22) tendencia18 = 'pressionada';
 
   let riscoQuebra150 = 0;
-  if (quebrasAbaixo150_18 >= Math.ceil(janela18.length * 0.42)) riscoQuebra150 += 10;
-  if (mediaAzul18 < 1.25) riscoQuebra150 += 8;
-  if (mediaRoxa18 < 2.40 && roxas18.length >= 3) riscoQuebra150 += 6;
-  if (tendencia18 === 'melhorando' && mediaRoxa18 >= 2.75) riscoQuebra150 -= 5;
+  if (quebrasAbaixo150_18 >= Math.ceil(janela18.length * 0.46)) riscoQuebra150 += 8;
+  if (mediaAzul18 < 1.22) riscoQuebra150 += 6;
+  if (mediaRoxa18 < 2.30 && roxas18.length >= 3) riscoQuebra150 += 5;
+  if (tendencia18 === 'melhorando' && mediaRoxa18 >= 2.70) riscoQuebra150 -= 5;
 
   riscoQuebra150 = clamp(
     Math.round(riscoQuebra150 * parametrosAdaptativos.sensibilidadeQuebra150),
     0,
-    24
+    20
   );
 
   return {
@@ -998,14 +1123,14 @@ function analisarHistoricoCompleto(historyData, janela18) {
   let ajusteLongoPrazo = 0;
 
   if (correspondencias >= 2 && taxa2xHistorica !== null) {
-    if (taxa2xHistorica >= 0.65 && (taxaQuebra150Historica ?? 0) <= 0.25) {
+    if (taxa2xHistorica >= 0.62 && (taxaQuebra150Historica ?? 0) <= 0.30) {
       ajusteLongoPrazo += 8;
-    } else if ((taxaQuebra150Historica ?? 0) >= 0.55 || taxa2xHistorica <= 0.35) {
-      ajusteLongoPrazo -= 8;
+    } else if ((taxaQuebra150Historica ?? 0) >= 0.58 || taxa2xHistorica <= 0.32) {
+      ajusteLongoPrazo -= 7;
     }
   }
 
-  if (janela18.mediaRoxa18 >= mediaGlobalRoxa * 0.95 && janela18.mediaAzul18 >= mediaGlobalAzul * 0.95) {
+  if (janela18.mediaRoxa18 >= mediaGlobalRoxa * 0.94 && janela18.mediaAzul18 >= mediaGlobalAzul * 0.94) {
     ajusteHistoricoGlobal += 4;
   }
 
@@ -1017,7 +1142,7 @@ function analisarHistoricoCompleto(historyData, janela18) {
 
   const impactoScoreTotal = clamp(
     Math.round((ajusteLongoPrazo + ajusteHistoricoGlobal) * pesoEfetivo),
-    -14,
+    -13,
     14
   );
 
@@ -1060,7 +1185,7 @@ function analisarTetosETrolagem(historyData) {
   const ultimaQuaseRosa = historyData.slice(0, 3).some(v => v.mult >= 8.0 && v.mult < 10.0);
 
   const v0 = historyData[0]?.mult ?? 0;
-  const trolagemRosaAtiva = (ultimaQuaseRosa && v0 < 2.0) || quaseRosas15 >= 2 || quaseRosas30 >= 3;
+  const trolagemRosaAtiva = (ultimaQuaseRosa && v0 < 2.0) || quaseRosas15 >= 3 || quaseRosas30 >= 4;
 
   return {
     maiorRoxa25,
@@ -1076,7 +1201,7 @@ function analisarTetosETrolagem(historyData) {
   };
 }
 
-function detectarArmadilhasEFalsosPagamentos(historyData, tetos, janela18) {
+function detectarArmadilhasEFalsosPagamentos(historyData, tetos, janela18, limitacao) {
   const v0 = historyData[0]?.mult ?? 0;
   const v1 = historyData[1]?.mult ?? 0;
   const v2 = historyData[2]?.mult ?? 0;
@@ -1087,45 +1212,45 @@ function detectarArmadilhasEFalsosPagamentos(historyData, tetos, janela18) {
   const velasSub125Recentes = janela12.filter(v => v.mult < 1.25).length;
   const roxasNaJanela12 = janela12.filter(v => v.mult >= 2.0).length;
 
-  const baseSaudavel = janela18.mediaRoxa18 >= 2.95 && janela18.tendencia18 === 'melhorando';
+  const baseSaudavel = janela18.mediaRoxa18 >= 2.80 && janela18.tendencia18 !== 'pressionada';
 
   const motivos = [];
   let severidade = 0;
 
-  if (v0 < 2.0 && v1 >= 2.0 && v1 < 2.8 && v2 < 2.0 && !baseSaudavel) {
-    severidade += 36;
+  if (v0 < 2.0 && v1 >= 2.0 && v1 < 2.8 && v2 < 2.0 && !baseSaudavel && !limitacao?.atingiuLimiteParaEntrada) {
+    severidade += 34;
     motivos.push(`falso pagamento em ${v1.toFixed(2)}x seguido de quebra em ${v0.toFixed(2)}x`);
   }
 
-  if (v0 < 2.0 && v1 >= 2.0 && v1 < 2.4 && v2 < 2.0 && v3 < 2.0) {
-    severidade += 30;
+  if (v0 < 2.0 && v1 >= 2.0 && v1 < 2.4 && v2 < 2.0 && v3 < 2.0 && !limitacao?.atingiuLimiteParaEntrada) {
+    severidade += 28;
     motivos.push('isca de roxa fraca em sequência baixa');
   }
 
   if ((v1 >= 10.0 || v2 >= 10.0) && v0 < 2.0 && roxasNaJanela12 <= 2) {
-    severidade += 36;
+    severidade += 34;
     motivos.push('rosa isolada sem base de roxas na mesa');
   }
 
   if (tetos.trolagemRosaAtiva && v0 < 2.5) {
-    severidade += 26;
+    severidade += 24;
     motivos.push(`trolagem na faixa 8x–9.99x (${tetos.quaseRosas15} em 15 rodadas)`);
   }
 
-  if (roxasCurtasRecentes >= 4 && velasSub125Recentes >= 4) {
+  if (roxasCurtasRecentes >= 5 && velasSub125Recentes >= 5) {
     severidade += 28;
     motivos.push('mesa picotada com roxas curtas e quedas < 1.25x');
   }
 
   severidade = Math.min(100, severidade);
   return {
-    armadilhaDetectada: severidade >= 46,
+    armadilhaDetectada: severidade >= 50,
     severidade,
     motivos
   };
 }
 
-function calcularEstatisticasBasicas(historyData, janela18) {
+function calcularEstatisticasBasicas(historyData, janela18, limitacao) {
   const janela10 = historyData.slice(0, 10);
   const janela20 = historyData.slice(0, 20);
   const janela50 = historyData.slice(0, Math.min(50, historyData.length));
@@ -1175,27 +1300,28 @@ function calcularEstatisticasBasicas(historyData, janela18) {
   const desdeUltimoPico = rodadasDesdeUltimoPico === -1 ? historyData.length : rodadasDesdeUltimoPico;
 
   const mesaSaudavel =
-    (mediaAzul20 >= 1.35 && proporcao2xMais50 >= 0.44) ||
-    (janela18.mediaRoxa18 >= 2.85 && janela18.tendencia18 === 'melhorando');
+    (mediaAzul20 >= 1.30 && proporcao2xMais50 >= 0.40) ||
+    (janela18.mediaRoxa18 >= 2.75 && janela18.tendencia18 !== 'pressionada');
 
-  const limiteDensAzuis10 = mesaSaudavel ? 0.72 : 0.62;
-  const limiteVolatilidade = mesaSaudavel ? 0.90 : 0.82;
+  const alivioLimite = limitacao?.atingiuLimiteParaEntrada ? 0.08 : 0;
+  const limiteDensAzuis10 = (mesaSaudavel ? 0.78 : 0.68) + alivioLimite;
+  const limiteVolatilidade = (mesaSaudavel ? 0.92 : 0.86) + alivioLimite;
 
   const faseExaustao =
-    (densAzuis10 >= 0.72 && quebrasSecas10 >= 2) ||
-    (azuisSeguidas >= 4) ||
-    (densAzuis20 >= 0.72 && roxasMediasAltas20 <= 2 && !mesaSaudavel);
+    (densAzuis10 >= 0.80 && quebrasSecas10 >= 3 && !limitacao?.atingiuLimiteParaEntrada) ||
+    (azuisSeguidas >= 5) ||
+    (densAzuis20 >= 0.78 && roxasMediasAltas20 <= 1 && !mesaSaudavel);
 
   const faseRespiro =
     !faseExaustao &&
-    densAzuis10 <= 0.48 &&
+    densAzuis10 <= 0.54 &&
     roxasMediasAltas20 >= 3 &&
-    volatilidadeCurta <= 0.78;
+    volatilidadeCurta <= 0.82;
 
   const ambientePoluido =
     densAzuis10 >= limiteDensAzuis10 ||
-    azuisSeguidas >= 3 ||
-    quebrasSecas10 >= 3 ||
+    azuisSeguidas >= 4 ||
+    quebrasSecas10 >= 4 ||
     volatilidadeCurta >= limiteVolatilidade;
 
   return {
@@ -1303,6 +1429,7 @@ function avaliarEstrategiaRosaVsRoxa(
   situacao,
   simulacao,
   inteligenciaModalidades,
+  limitacao,
   modoCauteloso = false
 ) {
   const bloqueioEstruturalRosa =
@@ -1328,12 +1455,17 @@ function avaliarEstrategiaRosaVsRoxa(
       sinaisRosa.push(`janela esticada (${stats.desdeUltimoPico} velas sem 10x+)`);
     }
 
+    if (limitacao?.atingiuLimiteParaEntrada) {
+      scoreRosa += 14;
+      sinaisRosa.push(`pós-limite negativo (${limitacao.limiteEstimado})`);
+    }
+
     if (stats.faseRespiro) {
       scoreRosa += 20;
       sinaisRosa.push('respiro da mesa');
     }
 
-    if (stats.roxasMediasAltas20 >= 3 && stats.densAzuis10 <= 0.45) {
+    if (stats.roxasMediasAltas20 >= 3 && stats.densAzuis10 <= 0.48) {
       scoreRosa += 18;
       sinaisRosa.push('base de roxas ativa');
     }
@@ -1347,7 +1479,7 @@ function avaliarEstrategiaRosaVsRoxa(
     }
   }
 
-  const buscarRosa = !bloqueioEstruturalRosa && scoreRosa >= 72 && sinaisRosa.length >= 2;
+  const buscarRosa = !bloqueioEstruturalRosa && scoreRosa >= 68 && sinaisRosa.length >= 2;
 
   const baseRoxa =
     (tetos.mediaRoxa25 * 0.42) +
@@ -1363,27 +1495,27 @@ function avaliarEstrategiaRosaVsRoxa(
       (situacao.fatorAlvoSituacao || 1.0) *
       (simulacao.fatorAlvoSimulacao || 1.0) *
       fatorModalidadeRoxa,
-    0.72,
+    0.78,
     1.35
   );
 
-  const reducaoCautela = modoCauteloso ? 0.86 : 1.0;
+  const reducaoCautela = modoCauteloso ? 0.90 : 1.0;
 
   const tetoRoxaCalibrado = clamp(
-    Number((baseRoxa * 1.08 * multiplicadorAjusteRoxa * reducaoCautela).toFixed(2)),
-    1.75,
-    6.20
+    Number((baseRoxa * 1.10 * multiplicadorAjusteRoxa * reducaoCautela).toFixed(2)),
+    1.80,
+    6.50
   );
 
   const pisoRoxaCalibrado = clamp(
-    Number(Math.min(tetoRoxaCalibrado - 0.28, baseRoxa * 0.80 * multiplicadorAjusteRoxa * reducaoCautela).toFixed(2)),
-    1.55,
-    Math.max(1.72, tetoRoxaCalibrado - 0.20)
+    Number(Math.min(tetoRoxaCalibrado - 0.30, baseRoxa * 0.82 * multiplicadorAjusteRoxa * reducaoCautela).toFixed(2)),
+    1.58,
+    Math.max(1.75, tetoRoxaCalibrado - 0.20)
   );
 
   const alvoPrincipalRoxa = modoCauteloso
-    ? Math.max(1.68, Number(pisoRoxaCalibrado.toFixed(2)))
-    : Math.max(1.82, Number(((pisoRoxaCalibrado + tetoRoxaCalibrado) / 2).toFixed(2)));
+    ? Math.max(1.72, Number(pisoRoxaCalibrado.toFixed(2)))
+    : Math.max(1.88, Number(((pisoRoxaCalibrado + tetoRoxaCalibrado) / 2).toFixed(2)));
 
   const fatorRosa = clamp(
     (parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0) *
@@ -1412,22 +1544,25 @@ function avaliarEstrategiaRosaVsRoxa(
   };
 }
 
-function escolherMelhorTeoria(stats, padrao, estrategiaRosa, janela18, modoCauteloso = false) {
+function escolherMelhorTeoria(stats, padrao, estrategiaRosa, janela18, limitacao, modoCauteloso = false) {
   const candidatos = [];
 
   if (estrategiaRosa.buscarRosa) {
     candidatos.push({ nome: 'gatilhoRosaEstrutural', pesoBase: 1.25 });
   }
-  if (modoCauteloso) {
-    candidatos.push({ nome: 'entradaCautelosaTatica', pesoBase: 1.18 });
+  if (limitacao?.atingiuLimiteParaEntrada) {
+    candidatos.push({ nome: 'limitacaoNegativaTatica', pesoBase: 1.22 });
   }
-  if (stats.faseRespiro && stats.azuisSeguidas >= 1 && stats.azuisSeguidas <= 2) {
+  if (modoCauteloso) {
+    candidatos.push({ nome: 'entradaCautelosaTatica', pesoBase: 1.16 });
+  }
+  if (stats.faseRespiro && stats.azuisSeguidas >= 1 && stats.azuisSeguidas <= 3) {
     candidatos.push({ nome: 'respiroControladoPosAzuis', pesoBase: 1.15 });
   }
-  if (stats.densAzuis20 >= 0.52 && stats.densAzuis10 < 0.46 && !stats.faseExaustao) {
-    candidatos.push({ nome: 'cicloLimpoAposExaustao', pesoBase: 1.20 });
+  if (stats.densAzuis20 >= 0.50 && stats.densAzuis10 < 0.50 && !stats.faseExaustao) {
+    candidatos.push({ nome: 'cicloLimpoAposExaustao', pesoBase: 1.18 });
   }
-  if ((stats.volatilidadeCurta < 0.58 && stats.densAzuis10 < 0.50) || janela18.tendencia18 === 'melhorando') {
+  if ((stats.volatilidadeCurta < 0.62 && stats.densAzuis10 < 0.54) || janela18.tendencia18 === 'melhorando') {
     candidatos.push({ nome: 'fluxoHarmonicoTatico', pesoBase: 1.14 });
   }
   if (!stats.ambientePoluido && !stats.faseExaustao) {
@@ -1446,7 +1581,7 @@ function escolherMelhorTeoria(stats, padrao, estrategiaRosa, janela18, modoCaute
       }
     }
     const pesoAprendido = desempenhoTeorias[melhor]?.peso ?? 1.0;
-    return { nome: melhor, winRate: melhorWR, bonus: clamp(pesoAprendido, 0.70, 1.35) };
+    return { nome: melhor, winRate: melhorWR, bonus: clamp(pesoAprendido, 0.72, 1.35) };
   }
 
   let escolhido = candidatos[0];
@@ -1464,11 +1599,11 @@ function escolherMelhorTeoria(stats, padrao, estrategiaRosa, janela18, modoCaute
   const wr = obterWinRateTeoria(escolhido.nome);
   const pesoAprendido = desempenhoTeorias[escolhido.nome]?.peso ?? 1.0;
   let bonus = pesoAprendido;
-  if (wr >= 0.70) bonus *= 1.08;
-  else if (wr >= 0.58) bonus *= 1.03;
-  else if (wr < 0.45) bonus *= 0.85;
+  if (wr >= 0.68) bonus *= 1.08;
+  else if (wr >= 0.56) bonus *= 1.03;
+  else if (wr < 0.42) bonus *= 0.88;
 
-  return { nome: escolhido.nome, winRate: wr, bonus: clamp(bonus, 0.70, 1.35) };
+  return { nome: escolhido.nome, winRate: wr, bonus: clamp(bonus, 0.72, 1.35) };
 }
 
 // ====================== FUNÇÃO PRINCIPAL ======================
@@ -1504,7 +1639,7 @@ function analisarHistorico(rawHistory) {
   const deuBomUltimaRodada = ultimaVela.mult >= 2.0;
   const caiuAbaixo150 = ultimaVela.mult < 1.5;
 
-  let reflexaoAtual = 'Analisando fluxo natural, janela de 18 velas, memória episódica e cenários...';
+  let reflexaoAtual = 'Analisando fluxo natural, limitação de negativas, janela de 18v e cenários...';
   let statusUltimaAvaliacao = estatisticasAlvo.ultimoStatusAlvo || 'NEUTRO';
   let ajusteAlvoTexto = estatisticasAlvo.ultimoDetalheAlvo || 'Sem ajuste recente de alvo.';
 
@@ -1543,7 +1678,7 @@ function analisarHistorico(rawHistory) {
       } else {
         parametrosAdaptativos.fatorAlvoRoxaGlobal = clamp(
           (parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0) * 1.025,
-          0.75,
+          0.78,
           1.35
         );
       }
@@ -1558,14 +1693,14 @@ function analisarHistorico(rawHistory) {
 
       if (pendente.eraRosa) {
         parametrosAdaptativos.fatorAlvoRosaGlobal = clamp(
-          (parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0) * 0.94,
+          (parametrosAdaptativos.fatorAlvoRosaGlobal || 1.0) * 0.95,
           0.80,
           1.35
         );
       } else {
         parametrosAdaptativos.fatorAlvoRoxaGlobal = clamp(
-          (parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0) * 0.93,
-          0.75,
+          (parametrosAdaptativos.fatorAlvoRoxaGlobal || 1.0) * 0.94,
+          0.78,
           1.35
         );
       }
@@ -1619,7 +1754,7 @@ function analisarHistorico(rawHistory) {
           }
           desempenhoTeorias[ultimoSinal.teoriaUsada].peso = clamp(
             (desempenhoTeorias[ultimoSinal.teoriaUsada].peso ?? 1.0) * (superouAlvoSinal ? 1.05 : 1.035),
-            0.70,
+            0.72,
             1.35
           );
         }
@@ -1644,14 +1779,14 @@ function analisarHistorico(rawHistory) {
         if (desempenhoTeorias[ultimoSinal.teoriaUsada]) {
           desempenhoTeorias[ultimoSinal.teoriaUsada].erros++;
           desempenhoTeorias[ultimoSinal.teoriaUsada].peso = clamp(
-            (desempenhoTeorias[ultimoSinal.teoriaUsada].peso ?? 1.0) * (errosConsecutivos >= 2 ? 0.88 : 0.94),
-            0.70,
+            (desempenhoTeorias[ultimoSinal.teoriaUsada].peso ?? 1.0) * (errosConsecutivos >= 2 ? 0.91 : 0.95),
+            0.72,
             1.35
           );
         }
         if (caiuAbaixo150) {
           parametrosAdaptativos.sensibilidadeQuebra150 = clamp(
-            parametrosAdaptativos.sensibilidadeQuebra150 * 1.06,
+            parametrosAdaptativos.sensibilidadeQuebra150 * 1.04,
             0.78,
             1.35
           );
@@ -1677,21 +1812,21 @@ function analisarHistorico(rawHistory) {
       if (ultimaSituacaoAvaliada) {
         registrarResultadoSituacao(ultimaSituacaoAvaliada, 'ESPERA', esperaDefendeuBem, false, false);
       }
-      if (deuBomUltimaRodada && esperasConsecutivas >= 3 && errosConsecutivos === 0) {
-        indiceCeticismo = Math.max(0.86, indiceCeticismo - 0.04);
+      if (deuBomUltimaRodada && esperasConsecutivas >= 2) {
+        indiceCeticismo = Math.max(0.84, indiceCeticismo - 0.045);
         parametrosAdaptativos.limiarEntradaCautelosa = clamp(
-          (parametrosAdaptativos.limiarEntradaCautelosa || 48) - 1,
-          44,
-          55
+          (parametrosAdaptativos.limiarEntradaCautelosa || 46) - 1,
+          42,
+          54
         );
       }
       statusUltimaAvaliacao = deuBomUltimaRodada ? 'ESPERA_COM_ALTA' : 'ESPERA_PROTEGEU';
       ajusteAlvoTexto = deuBomUltimaRodada
-        ? `Espera observou ${ultimaVela.mult.toFixed(2)}x (ajustando suavemente a rigidez).`
+        ? `Espera observou ${ultimaVela.mult.toFixed(2)}x (destravando abertura para oportunidades).`
         : `Espera protegeu em ${ultimaVela.mult.toFixed(2)}x.`;
 
       reflexaoAtual = deuBomUltimaRodada
-        ? `Reflexão Tática: Espera seguida de ${ultimaVela.mult.toFixed(2)}x (reavaliando abertura).`
+        ? `Reflexão Tática: Espera seguida de ${ultimaVela.mult.toFixed(2)}x (ajustando seletividade).`
         : `Reflexão Tática: Defesa mantida em ${ultimaVela.mult.toFixed(2)}x.`;
     }
 
@@ -1700,14 +1835,14 @@ function analisarHistorico(rawHistory) {
 
     if (deuBomUltimaRodada) {
       if (ultimaVela.mult >= 10.0) {
-        indiceCeticismo = Math.min(1.25, indiceCeticismo + 0.02);
+        indiceCeticismo = Math.min(1.24, indiceCeticismo + 0.015);
       } else {
-        const alivio = acertosConsecutivos >= 2 ? 0.045 : 0.025;
-        indiceCeticismo = Math.max(0.86, indiceCeticismo - alivio);
+        const alivio = acertosConsecutivos >= 2 ? 0.05 : 0.03;
+        indiceCeticismo = Math.max(0.84, indiceCeticismo - alivio);
       }
     } else {
-      const penalidadeErro = errosConsecutivos >= 2 ? 0.095 : 0.055;
-      indiceCeticismo = Math.min(1.34, indiceCeticismo + penalidadeErro);
+      const penalidadeErro = errosConsecutivos >= 2 ? 0.075 : 0.04;
+      indiceCeticismo = Math.min(1.30, indiceCeticismo + penalidadeErro);
     }
 
     salvarEstado({
@@ -1726,14 +1861,15 @@ function analisarHistorico(rawHistory) {
     });
   }
 
+  const limitacao = analisarLimitacaoNegativas(historyData);
   const janela18 = analisarJanela18(historyData);
   const memoriaLonga = analisarHistoricoCompleto(historyData, janela18);
-  const stats = calcularEstatisticasBasicas(historyData, janela18);
+  const stats = calcularEstatisticasBasicas(historyData, janela18, limitacao);
   const tetos = analisarTetosETrolagem(historyData);
-  const armadilha = detectarArmadilhasEFalsosPagamentos(historyData, tetos, janela18);
+  const armadilha = detectarArmadilhasEFalsosPagamentos(historyData, tetos, janela18, limitacao);
   const padrao = buscarPadroesSemelhantes(historyData, 8, 0.75);
   const assinaturaPrevia = gerarAssinaturaContexto(stats, tetos, false);
-  const situacaoPrevia = avaliarSituacaoAtual(assinaturaPrevia);
+  const situacaoPrevia = avaliarSituacaoAtual(assinaturaPrevia, limitacao);
   const episodica = consultarMemoriaEpisodica(stats, assinaturaPrevia);
   const inteligenciaModalidades = avaliarInteligenciaModalidades();
 
@@ -1743,7 +1879,8 @@ function analisarHistorico(rawHistory) {
     memoriaLonga,
     padrao,
     episodica,
-    tetos
+    tetos,
+    limitacao
   );
 
   const simulacao = simularCenariosFuturos(
@@ -1754,20 +1891,19 @@ function analisarHistorico(rawHistory) {
     tetos,
     padrao,
     situacaoPrevia,
-    sentidoCritico
+    sentidoCritico,
+    limitacao
   );
 
-  const fadigaRitmo = avaliarFadigaERitmoRecente(stats, janela18, assinaturaPrevia);
+  const fadigaRitmo = avaliarFadigaERitmoRecente(stats, janela18, assinaturaPrevia, limitacao);
 
   const confluenciaCautelosa =
     !armadilha.armadilhaDetectada &&
     !stats.faseExaustao &&
-    !stats.ambientePoluido &&
     simulacao.cenarioProvavel !== 'QUEBRA' &&
-    stats.azuisSeguidas <= 1 &&
-    janela18.mediaRoxa18 >= 2.65 &&
-    janela18.densAzuis18 <= 0.50 &&
-    !(fadigaRitmo.exigirConfirmacaoForte && !fadigaRitmo.ritmoCurtoSaudavel);
+    (stats.azuisSeguidas <= 2 || limitacao.atingiuLimiteParaEntrada) &&
+    janela18.mediaRoxa18 >= 2.50 &&
+    janela18.densAzuis18 <= 0.58;
 
   const estrategiaRosa = avaliarEstrategiaRosaVsRoxa(
     stats,
@@ -1778,13 +1914,14 @@ function analisarHistorico(rawHistory) {
     situacaoPrevia,
     simulacao,
     inteligenciaModalidades,
+    limitacao,
     confluenciaCautelosa
   );
 
   const assinaturaAtual = gerarAssinaturaContexto(stats, tetos, estrategiaRosa.buscarRosa);
-  const situacao = avaliarSituacaoAtual(assinaturaAtual);
-  const teoriaEscolhida = escolherMelhorTeoria(stats, padrao, estrategiaRosa, janela18, confluenciaCautelosa);
-  const preConfirmacao = avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga, situacao);
+  const situacao = avaliarSituacaoAtual(assinaturaAtual, limitacao);
+  const teoriaEscolhida = escolherMelhorTeoria(stats, padrao, estrategiaRosa, janela18, limitacao, confluenciaCautelosa);
+  const preConfirmacao = avaliarPreConfirmacao(historyData, stats, janela18, padrao, memoriaLonga, situacao, limitacao);
 
   let acaoDecidida = 'ENTRADA';
   let tipoRecomendacao = estrategiaRosa.buscarRosa ? 'ROSA' : 'OPORTUNIDADE_ROXA';
@@ -1794,7 +1931,7 @@ function analisarHistorico(rawHistory) {
   let motivoTexto = `Janela de 18v em tendência ${janela18.tendencia18} (azuis: ${(janela18.densAzuis18 * 100).toFixed(0)}%; <1.50x: ${janela18.quebrasAbaixo150_18}/${janela18.tamanho}). Base: ${memoriaLonga.totalVelas} velas.`;
   let alvoTexto = estrategiaRosa.alvoRoxa;
   let alvoNumericoAtual = estrategiaRosa.alvoPrincipalRoxa;
-  let confiancaNumerica = 70;
+  let confiancaNumerica = 72;
   let nivelCeticismoStr = 'moderado';
 
   if (estrategiaRosa.buscarRosa) {
@@ -1802,7 +1939,7 @@ function analisarHistorico(rawHistory) {
     alvoTexto = estrategiaRosa.alvoRosa;
     alvoNumericoAtual = estrategiaRosa.alvoPrincipalRosa;
     sinalTexto = `Oportunidade tática para ROSA (${estrategiaRosa.motivoRosa || 'janela estrutural'}).`;
-    confiancaNumerica = 75;
+    confiancaNumerica = 76;
   }
 
   if (armadilha.armadilhaDetectada) {
@@ -1814,7 +1951,7 @@ function analisarHistorico(rawHistory) {
     motivoTexto = `Alerta: ${armadilha.motivos.join('; ')}. Preservando banca até estabilização.`;
     alvoTexto = 'N/A';
     alvoNumericoAtual = null;
-    confiancaNumerica = Math.max(22, 42 - Math.round(armadilha.severidade * 0.16));
+    confiancaNumerica = Math.max(24, 44 - Math.round(armadilha.severidade * 0.16));
     nivelCeticismoStr = 'alto';
   } else if (stats.faseExaustao || stats.ambientePoluido) {
     acaoDecidida = 'ESPERA';
@@ -1829,7 +1966,7 @@ function analisarHistorico(rawHistory) {
       : `Mesa poluída (${(stats.densAzuis10 * 100).toFixed(0)}% azuis nas últimas 10; ${stats.quebrasSecas10}/10 quebras secas).`;
     alvoTexto = 'N/A';
     alvoNumericoAtual = null;
-    confiancaNumerica = 30;
+    confiancaNumerica = 32;
     nivelCeticismoStr = 'alto';
   } else if (situacao.forcarEspera) {
     acaoDecidida = 'ESPERA';
@@ -1840,19 +1977,24 @@ function analisarHistorico(rawHistory) {
     motivoTexto = `Aprendizado situacional (${situacao.resumo || assinaturaAtual}) recomenda cautela.`;
     alvoTexto = 'N/A';
     alvoNumericoAtual = null;
-    confiancaNumerica = 34;
+    confiancaNumerica = 36;
     nivelCeticismoStr = 'alto';
   } else {
-    let scoreBase = estrategiaRosa.buscarRosa ? 64 : 58;
+    let scoreBase = estrategiaRosa.buscarRosa ? 65 : 60;
 
     if (stats.azuisSeguidas === 0) scoreBase += 8;
-    else if (stats.azuisSeguidas === 1) scoreBase += 4;
-    if (janela18.densAzuis18 < 0.42) scoreBase += 8;
-    if (janela18.mediaRoxa18 >= 2.90) scoreBase += 7;
+    else if (stats.azuisSeguidas === 1) scoreBase += 5;
+    if (janela18.densAzuis18 < 0.45) scoreBase += 8;
+    if (janela18.mediaRoxa18 >= 2.80) scoreBase += 7;
     if (janela18.tendencia18 === 'melhorando') scoreBase += 8;
     if (stats.faseRespiro) scoreBase += 9;
     if (stats.mesaSaudavel) scoreBase += 5;
     if (ultimaVela.mult >= 2.0 && ultimaVela.mult < 8.0) scoreBase += 5;
+
+    if (limitacao.ajusteScoreLimitacao !== 0) {
+      scoreBase += limitacao.ajusteScoreLimitacao;
+      motivoTexto += ` ${limitacao.resumo} (${limitacao.ajusteScoreLimitacao > 0 ? '+' : ''}${limitacao.ajusteScoreLimitacao} pts).`;
+    }
 
     if (estrategiaRosa.buscarRosa) {
       scoreBase += inteligenciaModalidades.ajusteScoreTatica;
@@ -1898,8 +2040,8 @@ function analisarHistorico(rawHistory) {
     }
 
     if (ultimaVela.mult >= 35.0) {
-      scoreBase -= 7;
-      motivoTexto += ` Pós-pico alto (${ultimaVela.mult.toFixed(2)}x) com cautela moderada.`;
+      scoreBase -= 5;
+      motivoTexto += ` Pós-pico alto (${ultimaVela.mult.toFixed(2)}x) com atenção moderada.`;
     }
 
     if (memoriaLonga.impactoScoreTotal !== 0) {
@@ -1916,21 +2058,22 @@ function analisarHistorico(rawHistory) {
       scoreBase += ajustePadrao;
     }
 
-    scoreBase = scoreBase * teoriaEscolhida.bonus / clamp(indiceCeticismo, 0.86, 1.34);
-    confiancaNumerica = clamp(Math.round(scoreBase), 22, 95);
+    scoreBase = scoreBase * teoriaEscolhida.bonus / clamp(indiceCeticismo, 0.84, 1.30);
+    confiancaNumerica = clamp(Math.round(scoreBase), 24, 96);
 
     const limiarCautela = clamp(
-      (parametrosAdaptativos.limiarEntradaCautelosa || 48) +
-        (inteligenciaModalidades.penalizarCautelosa ? 4 : 0) +
-        (fadigaRitmo.exigirConfirmacaoForte ? 4 : 0),
-      44,
-      60
+      (parametrosAdaptativos.limiarEntradaCautelosa || 46) +
+        (inteligenciaModalidades.penalizarCautelosa ? 3 : 0) +
+        (fadigaRitmo.exigirConfirmacaoForte && !limitacao.atingiuLimiteParaEntrada ? 3 : 0),
+      42,
+      58
     );
 
     const bloqueioPorFadigaSemRitmo =
       fadigaRitmo.exigirConfirmacaoForte &&
       !fadigaRitmo.ritmoCurtoSaudavel &&
-      confiancaNumerica < 66;
+      !limitacao.atingiuLimiteParaEntrada &&
+      confiancaNumerica < 62;
 
     const exigeCautelaPorModalidade =
       !estrategiaRosa.buscarRosa &&
@@ -1943,23 +2086,23 @@ function analisarHistorico(rawHistory) {
       rotuloRecomendacao = 'Espera';
       teoriaUtilizada = 'nenhuma';
       sinalTexto = bloqueioPorFadigaSemRitmo
-        ? 'Sequência de falhas ou desgaste recente — aguardando confirmação limpa.'
+        ? 'Sequência de falhas sem confirmação de limite ou ritmo — aguardando.'
         : 'Confluência insuficiente no momento — aguardando confirmação.';
       alvoTexto = 'N/A';
       alvoNumericoAtual = null;
       nivelCeticismoStr = 'alto';
     } else if (
-      confiancaNumerica < 65 ||
+      confiancaNumerica < 63 ||
       simulacao.cenarioProvavel !== 'CONTINUIDADE' ||
       exigeCautelaPorModalidade ||
-      fadigaRitmo.exigirConfirmacaoForte
+      (fadigaRitmo.exigirConfirmacaoForte && !limitacao.atingiuLimiteParaEntrada)
     ) {
       nivelCeticismoStr = 'moderado';
       tipoRecomendacao = 'CAUTELOSA';
       rotuloRecomendacao = 'Entrada cautelosa';
       const alvoCurto = Math.max(
-        1.68,
-        Number((alvoNumericoAtual * 0.88 * (inteligenciaModalidades.fatorAlvoCautelosa || 1.0)).toFixed(2))
+        1.72,
+        Number((alvoNumericoAtual * 0.90 * (inteligenciaModalidades.fatorAlvoCautelosa || 1.0)).toFixed(2))
       );
       alvoNumericoAtual = alvoCurto;
       if (!estrategiaRosa.buscarRosa) {
@@ -1969,7 +2112,11 @@ function analisarHistorico(rawHistory) {
       sinalTexto = `Entrada cautelosa (${estrategiaRosa.buscarRosa ? 'ROSA' : 'ROXA'}) — ${simulacao.resumo}${sufixoSelo}.`;
     } else {
       nivelCeticismoStr = 'baixo';
-      if (preConfirmacao.preConfirmada && !estrategiaRosa.buscarRosa) {
+      if (limitacao.atingiuLimiteParaEntrada && !estrategiaRosa.buscarRosa) {
+        tipoRecomendacao = 'PRE_CONFIRMADA_ROXA';
+        rotuloRecomendacao = 'Entrada pré-confirmada em ROXA';
+        sinalTexto = `Entrada pré-confirmada em ROXA (${limitacao.resumo}).`;
+      } else if (preConfirmacao.preConfirmada && !estrategiaRosa.buscarRosa) {
         tipoRecomendacao = 'PRE_CONFIRMADA_ROXA';
         rotuloRecomendacao = 'Entrada pré-confirmada em ROXA';
         sinalTexto = `Entrada pré-confirmada em ROXA (${preConfirmacao.resumo}).`;
@@ -2020,13 +2167,14 @@ function analisarHistorico(rawHistory) {
 
   const horizonteCurto = `18v: média roxa ${janela18.mediaRoxa18.toFixed(2)}x, média azul ${janela18.mediaAzul18.toFixed(2)}x, azuis ${(janela18.densAzuis18 * 100).toFixed(0)}%, tendência ${janela18.tendencia18} (peso ${sentidoCritico.pesoCurto}).`;
   const horizonteLongo = `Histórico (${memoriaLonga.totalVelas} velas, peso ${sentidoCritico.pesoLongo}): 2x global ${(memoriaLonga.taxaGlobal2x * 100).toFixed(0)}%, roxa média ${memoriaLonga.mediaGlobalRoxa.toFixed(2)}x | Alvos: ${estatisticasAlvo.avaliacoes} (${estatisticasAlvo.bateuAlvo} batidos, ${estatisticasAlvo.superouAlvo} superados).`;
-  const legenda = `${statusUltimaAvaliacao} | ${ajusteAlvoTexto} | ${fadigaRitmo.resumo} | ${inteligenciaModalidades.resumo} | ${simulacao.resumo} | Curto: ${horizonteCurto} | Longo: ${horizonteLongo}`;
+  const legenda = `${statusUltimaAvaliacao} | ${ajusteAlvoTexto} | ${limitacao.resumo} | ${fadigaRitmo.resumo} | ${inteligenciaModalidades.resumo} | ${simulacao.resumo} | Curto: ${horizonteCurto} | Longo: ${horizonteLongo}`;
 
   const relatorioTatico = {
     statusUltimaAvaliacao,
     ajusteAlvo: ajusteAlvoTexto,
     horizonteCurto,
     horizonteLongo,
+    limitacao,
     sentidoCritico,
     simulacao,
     fadigaRitmo,

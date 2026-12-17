@@ -1,4 +1,11 @@
 let historyData = [];
+let ultimasFaixasAltas = {
+  f10_50: null,
+  f50_100: null,
+  f100_999: null,
+  f1000: null
+};
+let seqAtualServidor = null;
 let donutChartInstance = null;
 let socket = null;
 let reconectarTimer = null;
@@ -22,6 +29,41 @@ function agendarRenderizacao() {
     renderAgendado = false;
     renderizarTudo();
   });
+}
+
+function registrarFaixaSeAplicavel(item) {
+  if (!item || typeof item.mult !== 'number' || Number.isNaN(item.mult)) return;
+  const registro = {
+    mult: item.mult,
+    time: item.time || '',
+    timestamp: item.timestamp || Date.now(),
+    seq: typeof item.seq === 'number' ? item.seq : null
+  };
+
+  if (item.mult >= 1000) {
+    if (!ultimasFaixasAltas.f1000 || (registro.timestamp >= (ultimasFaixasAltas.f1000.timestamp || 0))) {
+      ultimasFaixasAltas.f1000 = registro;
+    }
+  } else if (item.mult >= 100) {
+    if (!ultimasFaixasAltas.f100_999 || (registro.timestamp >= (ultimasFaixasAltas.f100_999.timestamp || 0))) {
+      ultimasFaixasAltas.f100_999 = registro;
+    }
+  } else if (item.mult >= 50) {
+    if (!ultimasFaixasAltas.f50_100 || (registro.timestamp >= (ultimasFaixasAltas.f50_100.timestamp || 0))) {
+      ultimasFaixasAltas.f50_100 = registro;
+    }
+  } else if (item.mult >= 10) {
+    if (!ultimasFaixasAltas.f10_50 || (registro.timestamp >= (ultimasFaixasAltas.f10_50.timestamp || 0))) {
+      ultimasFaixasAltas.f10_50 = registro;
+    }
+  }
+}
+
+function sincronizarFaixasComHistorico(lista) {
+  if (!Array.isArray(lista)) return;
+  for (let i = lista.length - 1; i >= 0; i--) {
+    registrarFaixaSeAplicavel(lista[i]);
+  }
 }
 
 function conectarWebSocket() {
@@ -53,10 +95,24 @@ function conectarWebSocket() {
 
       if (mensagem.tipo === 'HISTORICO_INICIAL') {
         historyData = Array.isArray(mensagem.dados) ? mensagem.dados : [];
+        if (typeof mensagem.sequenciaRodada === 'number') {
+          seqAtualServidor = mensagem.sequenciaRodada;
+        }
+        if (mensagem.ultimasFaixasAltas && typeof mensagem.ultimasFaixasAltas === 'object') {
+          ultimasFaixasAltas = {
+            f10_50: mensagem.ultimasFaixasAltas.f10_50 || ultimasFaixasAltas.f10_50,
+            f50_100: mensagem.ultimasFaixasAltas.f50_100 || ultimasFaixasAltas.f50_100,
+            f100_999: mensagem.ultimasFaixasAltas.f100_999 || ultimasFaixasAltas.f100_999,
+            f1000: mensagem.ultimasFaixasAltas.f1000 || ultimasFaixasAltas.f1000
+          };
+        }
+        sincronizarFaixasComHistorico(historyData);
+
         if (mensagem.analise) {
           atualizarPainelSinal(mensagem.analise);
           if (Array.isArray(mensagem.analise.historicoComFeedback) && mensagem.analise.historicoComFeedback.length) {
             historyData = mensagem.analise.historicoComFeedback;
+            sincronizarFaixasComHistorico(historyData);
           }
         }
         agendarRenderizacao();
@@ -65,7 +121,15 @@ function conectarWebSocket() {
 
       if (mensagem.tipo === 'NOVA_RODADA') {
         const novaRodada = mensagem.dados;
+        if (typeof mensagem.sequenciaRodada === 'number') {
+          seqAtualServidor = mensagem.sequenciaRodada;
+        }
         if (novaRodada && typeof novaRodada.mult === 'number' && !Number.isNaN(novaRodada.mult)) {
+          if (typeof novaRodada.seq === 'number') {
+            seqAtualServidor = Math.max(seqAtualServidor || 0, novaRodada.seq);
+          }
+          registrarFaixaSeAplicavel(novaRodada);
+
           const jaExisteMesmoId = novaRodada.id && historyData.some(item => item.id === novaRodada.id);
           const ultima = historyData[0];
           const mesmaVelaExata = !novaRodada.id && ultima &&
@@ -75,7 +139,7 @@ function conectarWebSocket() {
 
           if (!jaExisteMesmoId && !mesmaVelaExata) {
             historyData.unshift(novaRodada);
-            if (historyData.length > 500) {
+            if (historyData.length > 2000) {
               historyData.pop();
             }
           }
@@ -85,6 +149,7 @@ function conectarWebSocket() {
           atualizarPainelSinal(mensagem.analise);
           if (Array.isArray(mensagem.analise.historicoComFeedback) && mensagem.analise.historicoComFeedback.length) {
             historyData = mensagem.analise.historicoComFeedback;
+            sincronizarFaixasComHistorico(historyData);
           }
         }
 
@@ -96,6 +161,7 @@ function conectarWebSocket() {
         atualizarPainelSinal(mensagem.analise);
         if (Array.isArray(mensagem.analise.historicoComFeedback) && mensagem.analise.historicoComFeedback.length) {
           historyData = mensagem.analise.historicoComFeedback;
+          sincronizarFaixasComHistorico(historyData);
         }
         agendarRenderizacao();
       }
@@ -155,7 +221,7 @@ function getCorClass(mult) {
 
 function calcMinutosAtras(timestamp) {
   if (!timestamp) return '--';
-  const diffMs = Date.now() - timestamp;
+  const diffMs = Math.max(0, Date.now() - timestamp);
   const mins = Math.floor(diffMs / (1000 * 60));
   if (mins < 1) return 'Agora';
   if (mins >= 60) {
@@ -278,7 +344,7 @@ function renderizarVelasComCasas() {
   }).join('');
 }
 
-function calcularMetricasFaixa(condicaoFn) {
+function calcularMetricasFaixa(condicaoFn, chaveFaixaPersistida) {
   let velasContador = 0;
   let itemEncontrado = null;
 
@@ -291,17 +357,37 @@ function calcularMetricasFaixa(condicaoFn) {
     }
   }
 
+  if (itemEncontrado) {
+    return {
+      velas: velasContador,
+      tempo: calcMinutosAtras(itemEncontrado.timestamp)
+    };
+  }
+
+  const persistida = chaveFaixaPersistida ? ultimasFaixasAltas[chaveFaixaPersistida] : null;
+  if (persistida && persistida.timestamp) {
+    const seqAtual = seqAtualServidor ?? historyData[0]?.seq ?? null;
+    const velasDesdeSeq = (typeof persistida.seq === 'number' && typeof seqAtual === 'number')
+      ? Math.max(0, seqAtual - persistida.seq)
+      : historyData.length;
+
+    return {
+      velas: `${velasDesdeSeq}+`,
+      tempo: calcMinutosAtras(persistida.timestamp)
+    };
+  }
+
   return {
-    velas: itemEncontrado ? velasContador : '-',
-    tempo: itemEncontrado ? calcMinutosAtras(itemEncontrado.timestamp) : '-'
+    velas: '-',
+    tempo: '-'
   };
 }
 
 function atualizarCardsSuperiores() {
-  const f10_50 = calcularMetricasFaixa(m => m >= 10 && m < 50);
-  const f50_100 = calcularMetricasFaixa(m => m >= 50 && m < 100);
-  const f100_999 = calcularMetricasFaixa(m => m >= 100 && m < 1000);
-  const f1000 = calcularMetricasFaixa(m => m >= 1000);
+  const f10_50 = calcularMetricasFaixa(m => m >= 10 && m < 50, 'f10_50');
+  const f50_100 = calcularMetricasFaixa(m => m >= 50 && m < 100, 'f50_100');
+  const f100_999 = calcularMetricasFaixa(m => m >= 100 && m < 1000, 'f100_999');
+  const f1000 = calcularMetricasFaixa(m => m >= 1000, 'f1000');
 
   setVal('velas-10-50', f10_50.velas);
   setVal('tempo-10-50', f10_50.tempo);
